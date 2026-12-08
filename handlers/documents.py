@@ -23,8 +23,7 @@ async def handle_document_upload(message: Message, sessions: SessionStore, heale
             reply_markup=back_menu())
         return
     if doc.file_size and doc.file_size > MAX_UPLOAD:
-        await message.answer("❌ The ZIP is larger than 20 MB, which is Telegram's limit for bots. "
-                             "Remove large assets and try again.", reply_markup=back_menu())
+        await message.answer("❌ The ZIP is larger than 20 MB (Telegram's bot limit).", reply_markup=back_menu())
         return
 
     s = sessions.get(message.from_user.id)
@@ -35,7 +34,7 @@ async def handle_document_upload(message: Message, sessions: SessionStore, heale
         zip_bytes = downloaded.read() if downloaded else b""
     except Exception as exc:
         logger.error("zip download failed: %s", exc)
-        await message.answer(f"❌ Could not download the file from Telegram: {html.escape(str(exc)[:150])}",
+        await message.answer(f"❌ Could not download the file: {html.escape(str(exc)[:150], quote=False)}",
                              reply_markup=back_menu())
         return
     await start_build(message, s, zip_bytes, healer)

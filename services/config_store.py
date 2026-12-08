@@ -19,8 +19,7 @@ from utils.env import clean_secret, clean_value, mask_secret
 logger = logging.getLogger(__name__)
 
 SECRET_KEYS = (
-    "GEMINI_API_KEY", "GROQ_API_KEY", "IFLOW_API_KEY", "QWEN_API_KEY", "KIRO_API_KEY",
-    "NVIDIA_API_KEY", "GITHUB_TOKEN",
+    "GEMINI_API_KEY", "GROQ_API_KEY", "GITHUB_TOKEN",
 )
 PLAIN_KEYS = ("GITHUB_REPO", "ADMIN_CHAT_ID", "GITHUB_WORKFLOW_FILE", "GITHUB_REF")
 MANAGED_KEYS = SECRET_KEYS + PLAIN_KEYS

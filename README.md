@@ -6,7 +6,7 @@ Telegram bot that generates responsive web UIs with a multi-provider AI fallback
 ## Layout
 
 ```text
-bot.py                    entry point: logging, config check, health server (/health), polling or webhook
+bot.py                    entry point (shim for bot/app.py): logging, config check, health server (/health), polling or webhook
 config.py                 settings from env (never crashes on missing optional keys)
 handlers/                 commands.py, admin.py (keys), callbacks.py, documents.py, flows.py (AI + build flows)
 services/                 ai_service.py, apk_builder.py, config_store.py, quality_validator.py, self_healer.py
@@ -20,7 +20,7 @@ tests/                    pytest suite
 ## Configuration
 
 Required: `BOT_TOKEN`. Recommended: `ADMIN_CHAT_ID`, `GITHUB_TOKEN`, `GITHUB_REPO` (owner/repo), and at least one AI key
-(`GROQ_API_KEY`, `GEMINI_API_KEY`, `IFLOW_API_KEY`, `QWEN_API_KEY`, `KIRO_API_KEY`, `NVIDIA_API_KEY`).
+(`GEMINI_API_KEY` primary, `GROQ_API_KEY` fallback).
 Keys are sanitized: whitespace, newlines and a pasted `Bearer ` prefix are removed; placeholders such as `...` count as unset.
 
 ### Admin commands (private chat with `ADMIN_CHAT_ID` only)

@@ -1,4 +1,5 @@
 """Shared AI-generation and APK-build flows used by commands, callbacks and uploads."""
+import contextlib
 import html
 import logging
 
@@ -10,7 +11,7 @@ from aiogram.types import (
 )
 
 from config import settings
-from services.ai_service import DEBUG_SYSTEM_PROMPT, AIError, ask, extract_code
+from bot.providers import DEBUG_SYSTEM_PROMPT, ProviderError as AIError, ask, extract_code
 from services.apk_builder import (
     MAX_TELEGRAM_FILE,
     ApkBuilderService,
@@ -30,80 +31,104 @@ from utils.formatters import (
     looks_like_html,
     render_markdown,
 )
-from utils.progress import Progress
+from aiogram.exceptions import TelegramAPIError
+
+from bot import menus, strings, ui
+from bot.progress import Progress, _plain as plain_text, run_steps
+from bot.ui import chunk_html
+from bot.workflow import LOCKED, workflows
 from utils.session import Session
 from utils.ui import back_menu, build_actions_menu
 
 logger = logging.getLogger(__name__)
 
 
-async def run_ai_generation(message: Message, prompt: str, session: Session, refine: bool = False) -> None:
-    """Generate code (or a Cause/Fix debugging answer) and show it with action buttons."""
+async def _send_result(message: Message, text: str, markup) -> None:
+    """Send the result as chunked messages; the keyboard goes on the last chunk."""
+    chunks = chunk_html(text)
+    for i, chunk in enumerate(chunks):
+        last = i == len(chunks) - 1
+        try:
+            await message.answer(chunk, reply_markup=markup if last else None)
+        except TelegramAPIError:
+            await message.answer(plain_text(chunk), reply_markup=markup if last else None, parse_mode=None)
+
+
+async def run_ai_generation(message: Message, prompt: str, session: Session, refine: bool = False,
+                            user_id: int | None = None, force: bool = False) -> None:
+    """Generate code (or a Cause/Fix answer): one status message, then the result."""
     prompt = prompt.strip()
     if not prompt:
-        await message.answer("Please describe what you want to generate.", reply_markup=back_menu())
+        await message.answer(ui.screen(ui.I_WARN, strings.T_CODEGEN, strings.ASK_PROMPT), reply_markup=back_menu())
         return
+    user_id = user_id or message.from_user.id
     if refine and session.last_code:
         full_prompt = (
             f"Here is the current code:\n```\n{session.last_code}\n```\n"
             f"Apply this change and return the complete updated code:\n{prompt}"
         )
-        session.last_prompt = f"{session.last_prompt}\n(refined: {prompt})"
+        request = "refine:" + full_prompt
+        new_last_prompt = f"{session.last_prompt}\n(refined: {prompt})"
     else:
-        full_prompt = prompt
-        session.last_prompt = prompt
-
+        full_prompt, request, new_last_prompt = prompt, prompt, prompt
     debug = is_debug_request(prompt) and not refine
-    progress = await Progress(
-        message, "Debugging" if debug else "Generating code",
-        ["Contacting AI providers", "Writing response", "Formatting"], interval=2.0,
-    ).start()
+    progress = Progress(message)
+
+    async def notice(text: str) -> None:
+        await message.answer(f"{ui.I_WARN} {ui.escape_html(text)}")
+
+    async def generate():
+        async def validate():
+            return None
+
+        async def call():
+            if debug:
+                return await ask(full_prompt, DEBUG_SYSTEM_PROMPT, 2048, on_notice=notice)
+            return await ask(full_prompt, on_notice=notice)
+
+        _, res = await run_steps(message, [
+            (strings.S_VALIDATING, validate), (strings.S_GENERATING, call), (strings.S_POLISHING, None),
+        ], progress=progress)
+        return res
+
     try:
-        progress.step(0)
-        if debug:
-            result = await ask(full_prompt, DEBUG_SYSTEM_PROMPT, 2048)
-        else:
-            result = await ask(full_prompt)
-        progress.step(2)
+        outcome = await workflows.run(user_id, request, generate, force=force)
     except AIError as exc:
-        await progress.finish(f"⚠️ <b>AI unavailable</b>\n{html.escape(str(exc))}", back_menu())
+        await progress.show(ui.screen(ui.I_ERR, "AI unavailable", ui.escape_html(str(exc))), back_menu(), force=True)
         return
+    except RuntimeError as exc:
+        if str(exc) != LOCKED:
+            raise
+        await message.answer(f"{ui.I_WAIT} {strings.BUSY}")
+        return
+
+    result = outcome.value
+    session.last_prompt = new_last_prompt
+    if outcome.cached:
+        await message.answer(f"{ui.I_CACHE} {strings.CACHE_HIT}")
 
     if debug:
         text = result.text
-        blocks = extract_code(text)
-        session.last_code = blocks if "```" in text else session.last_code
-        rendered = render_markdown(text)
-        footer = f"\n\n<i>via {html.escape(result.provider)}</i>"
-        if len(rendered) + len(footer) <= 3900:
-            await progress.finish(rendered + footer, build_actions_menu(False))
-        else:
-            await progress.delete()
-            await message.answer_document(
-                BufferedInputFile(text.encode(), filename="answer.md"),
-                caption="Answer is long, attached as a file.", reply_markup=build_actions_menu(False),
-            )
+        if "```" in text:
+            session.last_code = extract_code(text)
+        footer = f"\n\n<i>via {html.escape(result.provider, quote=False)}</i>"
+        await _send_result(message, render_markdown(text) + footer, build_actions_menu(False))
         return
 
     code = extract_code(result.text)
     session.last_code = code
     is_html = looks_like_html(code)
     ext = guess_extension(code)
-    note = "Responsive, animated and mobile-ready. " if is_html else ""
-    footer = f"\n\n✅ {note}<i>via {html.escape(result.provider)}</i>"
-    formatted = format_code_block(code, ext)
+    footer = f"\n\n<i>via {html.escape(result.provider, quote=False)}</i>"
+    formatted = format_code_block(code, ext, max_length=10**7)
     if len(formatted) + len(footer) > 3900:
-        await progress.delete()
         await message.answer_document(
             BufferedInputFile(code.encode(), filename=f"generated.{ext}"),
-            caption=f"✅ Code generated ({len(code):,} chars). {note}Via {result.provider}.",
+            caption=f"Code ready ({len(code):,} chars) · via {result.provider}",
             reply_markup=build_actions_menu(is_html),
         )
     else:
-        await progress.finish(formatted + footer, build_actions_menu(is_html))
-
-
-BUILD_STEPS = ["Validate project", "Upload to GitHub", "Start build", "Build APK on GitHub Actions", "Deliver APK"]
+        await _send_result(message, formatted + footer, build_actions_menu(is_html))
 
 
 def _options(session: Session) -> BuildOptions:
@@ -120,87 +145,95 @@ def _summary(session: Session) -> str:
             f"v{html.escape(session.version_name)} ({session.version_code})")
 
 
-async def start_build(message: Message, session: Session, zip_bytes: bytes, healer) -> None:
+async def start_build(message: Message, session: Session, zip_bytes: bytes, healer, user_id: int | None = None) -> None:
     builder = ApkBuilderService()
     if not builder.configured:
-        await message.answer(
-            "⚠️ APK builds are not configured. The admin must set <code>GITHUB_TOKEN</code> and "
-            "<code>GITHUB_REPO</code> (owner/repo) on Railway.", reply_markup=back_menu())
+        await message.answer(ui.screen(
+            ui.I_WARN, strings.T_APK, "Builds are not configured.\nThe admin must set GITHUB_TOKEN and GITHUB_REPO."),
+            reply_markup=back_menu())
         return
-    if session.building:
-        await message.answer("⏳ A build for you is already running. Please wait for it to finish.")
-        return
-
-    session.building = True
+    user_id = user_id or message.from_user.id
     build_id = new_build_id()
-    progress = await Progress(message, f"Building {session.app_name}", BUILD_STEPS, interval=2.5).start()
-    try:
-        progress.step(0)
+    progress = Progress(message)
+    notes = ""
+    outcome: dict = {}
+
+    async def work() -> dict:
+        nonlocal notes
+        total = 3
+        await progress.step(1, total, "Validating project…")
         validation = validate_zip_archive(zip_bytes)
         if not validation.valid:
-            errs = "\n".join(f"• {html.escape(e)}" for e in validation.errors)
-            await progress.finish(f"❌ <b>Quality gate failed</b>\n<b>Cause and fix:</b>\n{errs}", back_menu())
-            return
-        notes = "".join(f"\nℹ️ {html.escape(w)}" for w in validation.warnings if "viewport" not in w)
-        progress.step(1)
+            outcome["errors"] = validation.errors
+            return outcome
+        notes = "".join(f"\n{ui.escape_html(w)}" for w in validation.warnings if "viewport" not in w)
+        await progress.step(2, total, "Building APK on GitHub…")
         await builder.upload_input_zip(zip_bytes, build_id, session.app_name)
-        progress.step(2)
         await builder.dispatch(build_id, _options(session))
-        progress.step(3, "queued")
-
-        async def on_update(status: str) -> None:
-            progress.set_detail(status.replace("_", " "))
-
-        result = await builder.wait_for_build(build_id, settings.build_timeout_seconds, on_update=on_update)
-        run_url = result.run.get("html_url", "")
+        result = await builder.wait_for_build(build_id, settings.build_timeout_seconds)
+        outcome["run_url"] = result.run.get("html_url", "")
         if not result.success:
-            step = f"\n<b>Failed step:</b> <code>{html.escape(result.failed_step)}</code>" if result.failed_step else ""
-            await progress.finish(
-                f"❌ <b>Build failed</b> ({html.escape(str(result.run.get('conclusion')))})\n"
-                f"<b>Cause:</b> the GitHub Actions job did not succeed.{step}\n"
-                f"<b>Fix:</b> open the logs, fix the reported step, then rebuild.",
-                _links([("🔎 Build logs", run_url)]),
-            )
-            return
-
-        progress.step(4)
-        release = await builder.release_url(build_id)
-        links = _links([("📦 Release page", release), ("🔎 Workflow run", run_url)])
-        apk = None
+            outcome["failed"] = result
+            return outcome
+        await progress.step(3, total, "Polishing & verifying output…")
+        outcome["release"] = await builder.release_url(build_id)
         try:
-            apk = await builder.fetch_apk(int(result.run["id"]), build_id)
+            outcome["apk"] = await builder.fetch_apk(int(result.run["id"]), build_id)
         except GitHubError as exc:
             logger.warning("artifact fetch failed: %s", exc)
-        caption = f"✅ <b>APK ready</b>\n{_summary(session)}{notes}"
-        if apk and len(apk[1]) <= MAX_TELEGRAM_FILE:
-            await progress.delete()
-            await message.answer_document(BufferedInputFile(apk[1], filename=apk[0]), caption=caption, reply_markup=links)
-        else:
-            await progress.finish(
-                caption + "\n\nThe APK is too large or unavailable to send here; download it from the release page.", links)
-        await builder.cleanup_input(build_id)
+        await progress.done(strings.S_DONE)
+        return outcome
+
+    try:
+        await workflows.run(user_id, f"build:{build_id}", work, force=True)
+    except RuntimeError as exc:
+        if str(exc) != LOCKED:
+            raise
+        await message.answer(f"{ui.I_WAIT} {strings.BUSY}")
+        return
     except GitHubError as exc:
         logger.error("build %s failed: %s", build_id, exc)
-        await progress.finish(
-            f"❌ <b>Build could not run</b>\n<b>Cause / Fix:</b> {html.escape(str(exc))}", back_menu())
+        await progress.show(ui.screen(ui.I_ERR, "Build could not run", ui.escape_html(str(exc))), back_menu(), force=True)
         await healer.report_and_heal(exc, context=f"build:{build_id}", diagnose=False)
+        return
     except Exception as exc:
-        await progress.finish("❌ <b>Unexpected error during the build.</b> The admin has been notified.", back_menu())
+        await progress.show(ui.screen(ui.I_ERR, "Build failed", strings.GENERIC_ERROR), back_menu(), force=True)
         await healer.report_and_heal(exc, context=f"build:{build_id}")
-    finally:
-        session.building = False
+        return
+
+    if "errors" in outcome:
+        errs = "\n".join(ui.escape_html(e) for e in outcome["errors"])
+        await progress.show(ui.screen(ui.I_ERR, "Quality gate failed", errs), back_menu(), force=True)
+        return
+    run_url = outcome.get("run_url", "")
+    if "failed" in outcome:
+        res = outcome["failed"]
+        step = f"\nFailed step: <code>{html.escape(res.failed_step, quote=False)}</code>" if res.failed_step else ""
+        await progress.show(
+            ui.screen(ui.I_ERR, "Build failed", f"The GitHub Actions job did not succeed.{step}\nOpen the logs, fix the step, rebuild."),
+            _links([("Build logs", run_url)]), force=True)
+        return
+
+    links = _links([("Release page", outcome.get("release")), ("Workflow run", run_url)])
+    apk = outcome.get("apk")
+    caption = f"{ui.I_OK} <b>APK ready</b>\n{_summary(session)}{notes}"
+    if apk and len(apk[1]) <= MAX_TELEGRAM_FILE:
+        await message.answer_document(BufferedInputFile(apk[1], filename=apk[0]), caption=caption, reply_markup=links)
+    else:
+        await message.answer(caption + "\nDownload it from the release page.", reply_markup=links)
+    with contextlib.suppress(Exception):
+        await builder.cleanup_input(build_id)
 
 
 def _links(pairs) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text=t, url=u)] for t, u in pairs if u]
-    rows.append([InlineKeyboardButton(text="⬅️ Main Menu", callback_data="main_menu")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return menus.with_back(rows)
 
 
-async def build_from_html(message: Message, session: Session, html_code: str, healer) -> None:
+async def build_from_html(message: Message, session: Session, html_code: str, healer, user_id: int | None = None) -> None:
     check = validate_html_content(html_code)
     if not check.valid:
-        errs = "\n".join(f"• {html.escape(e)}" for e in check.errors)
-        await message.answer(f"❌ <b>Quality gate failed</b>\n<b>Cause:</b>\n{errs}", reply_markup=back_menu())
+        errs = "\n".join(ui.escape_html(e) for e in check.errors)
+        await message.answer(ui.screen(ui.I_ERR, "Quality gate failed", errs), reply_markup=back_menu())
         return
-    await start_build(message, session, wrap_html_in_zip(html_code), healer)
+    await start_build(message, session, wrap_html_in_zip(html_code), healer, user_id)

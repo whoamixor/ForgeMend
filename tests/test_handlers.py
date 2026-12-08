@@ -6,7 +6,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.methods import TelegramMethod
 from aiogram.types import Chat, Message, Update, User
 
-import bot as botmod
+from bot import app as botmod
 
 
 class FakeSession(BaseSession):
@@ -89,6 +89,6 @@ async def test_ai_without_keys_is_friendly(env, monkeypatch):
 async def test_build_without_github_is_friendly(env, monkeypatch):
     monkeypatch.setattr("config.settings.github_token", None)
     out = await say(env, "/build Shop")
-    assert "Building" in out[-1]
+    assert "APK Workflow" in out[-1]
     out = await say(env, "<html><body><div>hi</div></body></html>")
     assert "not configured" in out[-1]

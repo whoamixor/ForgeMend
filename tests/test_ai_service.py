@@ -1,18 +1,19 @@
 import httpx
 import pytest
 
-from services import ai_service as ai
+from bot import providers as ai
+from bot.constants import GEMINI_MODELS
 
 
 def install(monkeypatch, handler):
     real = httpx.AsyncClient
     monkeypatch.setattr(ai.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     monkeypatch.setattr(ai, "RETRY_DELAY", 0)
-    for p in ai.PROVIDERS:
+    for p in ai.provider_specs():
         monkeypatch.delenv(p["key_env"], raising=False)
 
 
-def ok(text="hello"):
+def ok(text="hello, this is a complete answer."):
     return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
 
 
@@ -24,7 +25,7 @@ def test_classify(status, action):
 
 async def test_no_provider(monkeypatch):
     install(monkeypatch, lambda r: ok())
-    with pytest.raises(ai.AIError, match="No AI provider"):
+    with pytest.raises(ai.ProviderError, match="No AI provider"):
         await ai.ask("hi")
 
 
@@ -33,14 +34,14 @@ async def test_401_skips_to_next_provider(monkeypatch):
 
     def handler(req):
         calls.append(str(req.url))
-        return httpx.Response(401) if "groq" in str(req.url) else ok("from gemini")
+        return httpx.Response(401) if "generativelanguage" in str(req.url) else ok("from groq, complete answer")
 
     install(monkeypatch, handler)
-    monkeypatch.setenv("GROQ_API_KEY", "k1")
-    monkeypatch.setenv("GEMINI_API_KEY", "k2")
+    monkeypatch.setenv("GEMINI_API_KEY", "k1")
+    monkeypatch.setenv("GROQ_API_KEY", "k2")
     res = await ai.ask("hi")
-    assert res.provider == "Gemini" and res.text == "from gemini"
-    assert sum("groq" in c for c in calls) == 1  # no retry, no second model
+    assert res.provider == "Groq" and res.text == "from groq, complete answer"
+    assert sum("generativelanguage" in c for c in calls) == 1  # no retry, no second model
 
 
 async def test_404_tries_next_model(monkeypatch):
@@ -50,27 +51,27 @@ async def test_404_tries_next_model(monkeypatch):
         import json
         m = json.loads(req.content)["model"]
         models.append(m)
-        return httpx.Response(404) if m == "llama-3.3-70b-versatile" else ok()
+        return httpx.Response(404) if m == GEMINI_MODELS[0] else ok()
 
     install(monkeypatch, handler)
-    monkeypatch.setenv("GROQ_API_KEY", "k1")
+    monkeypatch.setenv("GEMINI_API_KEY", "k1")
     res = await ai.ask("hi")
-    assert models == ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"] and res.model == "llama-3.1-8b-instant"
+    assert models == GEMINI_MODELS and res.model == GEMINI_MODELS[1]
 
 
 async def test_429_moves_on(monkeypatch):
-    n = {"groq": 0}
+    n = {"gemini": 0}
 
     def handler(req):
-        if "groq" in str(req.url):
-            n["groq"] += 1
+        if "generativelanguage" in str(req.url):
+            n["gemini"] += 1
             return httpx.Response(429)
         return ok()
 
     install(monkeypatch, handler)
-    monkeypatch.setenv("GROQ_API_KEY", "k1")
-    monkeypatch.setenv("GEMINI_API_KEY", "k2")
-    assert (await ai.ask("hi")).provider == "Gemini" and n["groq"] == 1
+    monkeypatch.setenv("GEMINI_API_KEY", "k1")
+    monkeypatch.setenv("GROQ_API_KEY", "k2")
+    assert (await ai.ask("hi")).provider == "Groq" and n["gemini"] == 1
 
 
 async def test_5xx_retries_once_then_succeeds(monkeypatch):
@@ -81,23 +82,23 @@ async def test_5xx_retries_once_then_succeeds(monkeypatch):
         return httpx.Response(502) if n["c"] == 1 else ok()
 
     install(monkeypatch, handler)
-    monkeypatch.setenv("GROQ_API_KEY", "k1")
-    assert (await ai.ask("hi")).text == "hello" and n["c"] == 2
+    monkeypatch.setenv("GEMINI_API_KEY", "k1")
+    assert (await ai.ask("hi")).text == "hello, this is a complete answer." and n["c"] == 2
 
 
 async def test_timeout_retry_once_then_next(monkeypatch):
-    n = {"groq": 0}
+    n = {"gemini": 0}
 
     def handler(req):
-        if "groq" in str(req.url):
-            n["groq"] += 1
+        if "generativelanguage" in str(req.url):
+            n["gemini"] += 1
             raise httpx.ReadTimeout("slow")
         return ok()
 
     install(monkeypatch, handler)
-    monkeypatch.setenv("GROQ_API_KEY", "k1")
-    monkeypatch.setenv("GEMINI_API_KEY", "k2")
-    assert (await ai.ask("hi")).provider == "Gemini" and n["groq"] == 2
+    monkeypatch.setenv("GEMINI_API_KEY", "k1")
+    monkeypatch.setenv("GROQ_API_KEY", "k2")
+    assert (await ai.ask("hi")).provider == "Groq" and n["gemini"] == 2
 
 
 async def test_network_error_moves_on_and_all_fail(monkeypatch):
@@ -105,16 +106,16 @@ async def test_network_error_moves_on_and_all_fail(monkeypatch):
         raise httpx.ConnectError("down")
 
     install(monkeypatch, handler)
-    monkeypatch.setenv("GROQ_API_KEY", "k1")
-    with pytest.raises(ai.AIError) as e:
+    monkeypatch.setenv("GEMINI_API_KEY", "k1")
+    with pytest.raises(ai.ProviderError) as e:
         await ai.ask("hi")
-    assert "k1" not in str(e.value) and "Groq" in str(e.value)
+    assert "k1" not in str(e.value) and "All providers failed" in str(e.value)
 
 
 async def test_empty_or_malformed_body(monkeypatch):
     install(monkeypatch, lambda r: httpx.Response(200, json={"choices": []}))
-    monkeypatch.setenv("GROQ_API_KEY", "k1")
-    with pytest.raises(ai.AIError):
+    monkeypatch.setenv("GEMINI_API_KEY", "k1")
+    with pytest.raises(ai.ProviderError):
         await ai.ask("hi")
 
 

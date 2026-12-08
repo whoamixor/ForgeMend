@@ -28,7 +28,7 @@ class SelfHealer:
         try:
             await self.bot.send_message(
                 self.admin_chat_id,
-                f"🚨 <b>Error</b>\n<b>Context:</b> <code>{html.escape(context)}</code>\n"
+                f"❌ <b>Error</b>\n<b>Context:</b> <code>{html.escape(context)}</code>\n"
                 f"<b>Detail:</b> <code>{html.escape(str(exception)[:400])}</code>",
             )
             if diagnose:
@@ -36,7 +36,7 @@ class SelfHealer:
                 from utils.formatters import render_markdown
 
                 text = await generate_text(f"Error in a Telegram bot:\n{exception}\n\n{tb[-1500:]}")
-                await self.bot.send_message(self.admin_chat_id, "💡 <b>AI diagnosis</b>\n" + render_markdown(text)[:3500])
+                await self.bot.send_message(self.admin_chat_id, "✨ <b>AI diagnosis</b>\n" + render_markdown(text)[:3500])
         except Exception as exc:
             logger.warning("SelfHealer could not alert admin: %s", exc)
         finally:

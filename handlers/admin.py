@@ -11,6 +11,7 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot import menus, strings, ui
 from config import is_admin, settings
 from services import config_store as store
 from services.config_store import ConfigError
@@ -30,29 +31,21 @@ async def scrub(message: Message) -> bool:
 
 
 def _deleted_line(deleted: bool) -> str:
-    return ("\n🧹 Your message with the value was deleted." if deleted else
-            "\n⚠️ I could not delete your message. Delete it yourself now so the key does not stay in the chat.")
+    return ("\nYour message with the value was deleted." if deleted else
+            f"\n{ui.I_WARN} I could not delete your message. Delete it yourself now.")
 
 
 def keys_text() -> str:
-    lines = ["🔑 <b>Keys and config</b>", ""]
-    icon = {"runtime": "🟦", "env": "🟩", "unset": "⬜"}
+    lines = []
     for key, source, shown in store.describe():
-        lines.append(f"{icon[source]} <code>{key}</code>: <code>{html.escape(shown)}</code>"
-                     + ("" if source == "unset" else f" ({'set in bot' if source == 'runtime' else 'Railway variable'})"))
-    lines += ["", "Set: <code>/setkey NAME value</code> or tap a button. Remove: <code>/delkey NAME</code>.",
-              "🟦 set from Telegram · 🟩 from Railway · ⬜ missing",
-              "ℹ️ " + store.persistence_note(True)]
-    return "\n".join(lines)
+        mark = ui.I_WARN if source == "unset" else ui.I_OK
+        lines.append(f"{mark} <code>{key}</code>: <code>{html.escape(shown, quote=False)}</code>")
+    lines.append("Tap a key to set it.")
+    return ui.screen(ui.I_KEY, strings.T_KEYS, "\n".join(lines))
 
 
 def keys_menu():
-    kb = InlineKeyboardBuilder()
-    for key in store.MANAGED_KEYS:
-        kb.button(text=key, callback_data=f"key:set:{key}")
-    kb.button(text="⬅️ Main Menu", callback_data="main_menu")
-    kb.adjust(2)
-    return kb.as_markup()
+    return menus.keys_menu(list(store.MANAGED_KEYS))
 
 
 async def _require_admin(message: Message, delete: bool = True) -> bool:
@@ -61,9 +54,9 @@ async def _require_admin(message: Message, delete: bool = True) -> bool:
     if delete:
         await scrub(message)
     if is_admin(message.from_user.id):
-        await message.answer("🔒 Key commands only work in a private chat with me.")
+        await message.answer(f"{ui.I_WARN} Key commands only work in a private chat with me.")
     else:
-        await message.answer("⛔ This command is for the bot admin only.")
+        await message.answer(f"{ui.I_ERR} This command is for the bot admin only.")
     return False
 
 
@@ -84,19 +77,19 @@ async def _apply(message: Message, key: str, value: str, deleted: bool) -> None:
     try:
         result = store.set_key(key, value)
     except ConfigError as exc:
-        await message.answer(f"❌ <code>{html.escape(key)}</code> not changed: {html.escape(str(exc))}"
+        await message.answer(f"{ui.I_ERR} <code>{html.escape(key)}</code> not changed: {html.escape(str(exc))}"
                              + _deleted_line(deleted))
         return
     extra = ""
     if result.key == "ADMIN_CHAT_ID":
-        extra = "\n⚠️ Admin rights moved to that id. If it was wrong, you are locked out until Railway is changed."
+        extra = f"\n{ui.I_WARN} Admin rights moved to that id. If it was wrong, you are locked out until Railway is changed."
     if result.key in ("GITHUB_TOKEN", "GITHUB_REPO", "GITHUB_WORKFLOW_FILE", "GITHUB_REF"):
-        extra += "\nRun /status to test the GitHub connection."
+        extra += "\nOpen Status to test the GitHub connection."
     elif result.key.endswith("_API_KEY"):
-        extra += "\nRun /status to test the provider live."
+        extra += "\nOpen Status to test the provider live."
     await message.answer(
-        f"✅ <code>{result.key}</code> updated: <code>{html.escape(result.shown)}</code>{_deleted_line(deleted)}\n"
-        f"ℹ️ {html.escape(result.note)}{extra}")
+        f"{ui.I_OK} <code>{result.key}</code> updated: <code>{html.escape(result.shown)}</code>{_deleted_line(deleted)}\n"
+        f"{html.escape(result.note)}{extra}")
 
 
 @router.message(Command("setkey", "setconfig"))
@@ -108,13 +101,13 @@ async def cmd_setkey(message: Message, command: CommandObject, sessions: Session
         return
     deleted = await scrub(message)  # first: the raw value must not stay in the chat
     if not (is_admin(message.from_user.id) and message.chat.type == "private"):
-        await message.answer("⛔ This command is for the bot admin only." if not is_admin(message.from_user.id)
-                             else "🔒 Key commands only work in a private chat with me.")
+        await message.answer(f"{ui.I_ERR} This command is for the bot admin only." if not is_admin(message.from_user.id)
+                             else f"{ui.I_WARN} Key commands only work in a private chat with me.")
         return
     try:
         key, value = store.parse_set_args(command.args)
     except ConfigError as exc:
-        await message.answer(f"❌ {html.escape(str(exc))}")
+        await message.answer(f"{ui.I_ERR} {html.escape(str(exc))}")
         return
     sessions.get(message.from_user.id).mode = None
     await _apply(message, key, value, deleted)
@@ -131,17 +124,20 @@ async def cmd_delkey(message: Message, command: CommandObject) -> None:
         key = command.args.split()[0].upper()
         had = store.delete_key(key)
     except ConfigError as exc:
-        await message.answer(f"❌ {html.escape(str(exc))}")
+        await message.answer(f"{ui.I_ERR} {html.escape(str(exc))}")
         return
-    await message.answer(f"🗑 <code>{html.escape(key)}</code> removed." if had else f"<code>{html.escape(key)}</code> was not set.")
+    await message.answer(f"{ui.I_OK} <code>{html.escape(key)}</code> removed." if had else f"<code>{html.escape(key)}</code> was not set.")
 
 
-@router.callback_query(F.data == "keys")
+@router.callback_query(F.data.in_({"keys", "menu:keys"}))
 async def cb_keys(callback: CallbackQuery) -> None:
     if not is_admin(callback.from_user.id):
-        await callback.answer("Admin only.", show_alert=True)
-        return
-    await callback.message.answer(keys_text(), reply_markup=keys_menu())
+        text = ui.screen(ui.I_KEY, strings.T_KEYS, strings.D_KEYS_DENIED)
+        markup = menus.with_back()
+    else:
+        text, markup = keys_text(), keys_menu()
+    from handlers.callbacks import edit_screen
+    await edit_screen(callback, text, markup)
     await callback.answer()
 
 
@@ -152,8 +148,9 @@ async def cb_key_set(callback: CallbackQuery, sessions: SessionStore) -> None:
         await callback.answer("Admin only.", show_alert=True)
         return
     sessions.get(callback.from_user.id).mode = KEY_MODE + key
-    await callback.message.answer(f"Send the new value for <code>{key}</code> as your next message. "
-                                  "I delete it right away. Send /start to cancel.")
+    from handlers.callbacks import edit_screen
+    await edit_screen(callback, ui.screen(ui.I_KEY, key, "Send the new value as your next message.\nI delete it right away."),
+                      menus.with_back())
     await callback.answer()
 
 
@@ -169,6 +166,6 @@ async def on_key_value(message: Message, sessions: SessionStore) -> None:
     deleted = await scrub(message)
     session.mode = None
     if not (is_admin(message.from_user.id) and message.chat.type == "private"):
-        await message.answer("⛔ This command is for the bot admin only.")
+        await message.answer(f"{ui.I_ERR} This command is for the bot admin only.")
         return
     await _apply(message, key, message.text, deleted)

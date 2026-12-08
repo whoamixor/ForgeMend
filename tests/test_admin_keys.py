@@ -8,7 +8,7 @@ from aiogram.client.session.base import BaseSession
 from aiogram.methods import DeleteMessage, TelegramMethod
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
-import bot as botmod
+from bot import app as botmod
 from services import config_store as store
 
 ADMIN, OTHER = 5, 9
