@@ -99,8 +99,9 @@ def test_configure_android(tmp_path, monkeypatch):
     app = tmp_path / "android" / "app"
     (app / "src" / "main").mkdir(parents=True)
     (app / "src" / "main" / "AndroidManifest.xml").write_text(
-        '<manifest><application><activity android:name=".MainActivity"></activity></application>'
-        '<uses-permission android:name="android.permission.INTERNET" /></manifest>')
+        '<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+        '<application android:label="@string/app_name"><activity android:name=".MainActivity" android:exported="true">'
+        '</activity></application><uses-permission android:name="android.permission.INTERNET" /></manifest>')
     (app / "build.gradle").write_text('defaultConfig { versionCode 1\n versionName "1.0"\n}')
     ca.phase_android(tmp_path)
     ca.phase_android(tmp_path)
@@ -128,3 +129,20 @@ def test_formatters():
     assert "<b>Cause:</b>" in out and "&lt;b&gt;" in out and 'class="language-python"' in out and "&lt;x&gt;" in out
     assert f.is_debug_request("Traceback (most recent call last)") and not f.is_debug_request("make a todo app")
     assert f.guess_extension("<!DOCTYPE html>") == "html" and f.format_duration(125) == "2:05"
+
+
+def test_patched_manifest_is_valid_xml_and_bad_xml_fails(tmp_path):
+    import xml.etree.ElementTree as ET
+    cfg = {"permissions": ["camera", "microphone", "location", "vibration", "notification"], "orientation": "landscape"}
+    out = ca.patch_manifest(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>'
+        '<activity android:name=".MainActivity"/></application></manifest>', cfg)
+    root = ET.fromstring(out)
+    names = [e.attrib["{http://schemas.android.com/apk/res/android}name"] for e in root.iter("uses-permission")]
+    assert "android.permission.POST_NOTIFICATIONS" in names and len(names) == len(set(names))
+    assert 'screenOrientation="landscape"' in out
+    bad = tmp_path / "AndroidManifest.xml"
+    bad.write_text("<manifest><application></manifest>")
+    with pytest.raises(SystemExit):
+        ca.check_xml(bad)
+    assert "colorPrimaryDark" in ca.darken("#4F46E5") or ca.darken("#4F46E5") == "#3F38B7"

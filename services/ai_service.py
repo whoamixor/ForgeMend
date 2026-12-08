@@ -14,23 +14,21 @@ from dataclasses import dataclass
 
 import httpx
 
-from utils.env import auth_headers, get_int, get_secret
+from utils.env import auth_headers, get_env, get_int, get_secret
 
 logger = logging.getLogger(__name__)
 
+# Free-tier friendly chain: Gemini first, Groq as the fast fallback.
+# Model IDs checked against ai.google.dev/gemini-api/docs/models and console.groq.com/docs/models (2026-12-08).
+# Override without a redeploy: GEMINI_MODELS / GROQ_MODELS (comma separated, first = preferred).
 PROVIDERS = [
-    {"name": "iFlow", "url": "https://apis.iflow.cn/v1/chat/completions",
-     "models": ["qwen3-coder-plus"], "key_env": "IFLOW_API_KEY"},
-    {"name": "Qwen", "url": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
-     "models": ["qwen3-coder-plus", "qwen-plus"], "key_env": "QWEN_API_KEY"},
-    {"name": "Kiro", "url": "https://api.kiro.dev/v1/chat/completions",
-     "models": ["claude-sonnet-4.5"], "key_env": "KIRO_API_KEY"},
-    {"name": "Groq", "url": "https://api.groq.com/openai/v1/chat/completions",
-     "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"], "key_env": "GROQ_API_KEY"},
     {"name": "Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-     "models": ["gemini-2.5-flash", "gemini-2.0-flash"], "key_env": "GEMINI_API_KEY"},
-    {"name": "NVIDIA NIM", "url": "https://integrate.api.nvidia.com/v1/chat/completions",
-     "models": ["qwen/qwen2.5-coder-32b-instruct", "meta/llama-3.3-70b-instruct"], "key_env": "NVIDIA_API_KEY"},
+     "models": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen"],
+     "key_env": "GEMINI_API_KEY", "models_env": "GEMINI_MODELS"},
+    {"name": "Groq", "url": "https://api.groq.com/openai/v1/chat/completions",
+     "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+     "key_env": "GROQ_API_KEY", "models_env": "GROQ_MODELS",
+     "extra": {"reasoning_effort": "low"}},  # gpt-oss are reasoning models: keep thinking short, leave room for code
 ]
 
 CODE_SYSTEM_PROMPT = """You are a senior full-stack developer and UI designer.
@@ -39,7 +37,9 @@ When asked for a web page or app, return ONE complete, self-contained index.html
 - CSS variables, a cohesive color palette, system font stack, rounded cards, soft shadows
 - smooth animations (CSS transitions/keyframes, entrance effects, hover/press states) and a
   prefers-reduced-motion fallback; dark-mode friendly
-- no external build tools; vanilla JS; touch-friendly targets (min 44px); accessible markup
+- no external build tools or CDN links (the page is packaged into an Android WebView app and must work offline);
+  vanilla JS; touch-friendly targets (min 44px); accessible markup; respect safe-area insets
+- keep it focused (under ~600 lines) and ALWAYS finish the file: it must end with </body></html>
 Return ONLY one fenced code block with the full file, no explanations."""
 
 DEBUG_SYSTEM_PROMPT = """You are a senior engineer helping debug code. Reply in exactly this structure:
@@ -63,6 +63,12 @@ class AIResult:
 RETRY_DELAY = 1.5  # seconds; tests set this to 0
 
 
+def models_for(provider: dict) -> list[str]:
+    raw = get_env(provider.get("models_env", "")) if provider.get("models_env") else None
+    custom = [m.strip() for m in (raw or "").split(",") if m.strip() and re.fullmatch(r"[\w./:-]+", m.strip())]
+    return custom or list(provider["models"])
+
+
 def configured_providers() -> list[dict]:
     return [p for p in PROVIDERS if get_secret(p["key_env"])]
 
@@ -84,26 +90,30 @@ def _timeout() -> httpx.Timeout:
     return httpx.Timeout(connect=10.0, read=read, write=30.0, pool=10.0)
 
 
-def _extract_content(data: dict) -> str:
+def _extract_content(data: dict) -> tuple[str, bool]:
+    """Return (text, truncated). truncated is True when the model stopped at the token limit."""
     try:
-        content = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError):
-        return ""
+        return "", False
     if isinstance(content, list):
         content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-    return content.strip() if isinstance(content, str) else ""
+    text = content.strip() if isinstance(content, str) else ""
+    return text, choice.get("finish_reason") in ("length", "max_tokens")
 
 
-async def _call_provider(client, provider: dict, key: str, messages: list, max_tokens: int, errors: list):
+async def _call_provider(client, provider: dict, key: str, messages: list, max_tokens: int, errors: list, cut_off: list):
     """Return (text, model) or None when the provider should be abandoned."""
     name = provider["name"]
-    for model in provider["models"]:
+    for model in models_for(provider):
         for attempt in (1, 2):
             try:
                 resp = await client.post(
                     provider["url"],
                     headers=auth_headers(key, **{"Content-Type": "application/json"}),
-                    json={"model": model, "messages": messages, "temperature": 0.3, "max_tokens": max_tokens},
+                    json={"model": model, "messages": messages, "temperature": 0.3, "max_tokens": max_tokens,
+                          **provider.get("extra", {})},
                 )
             except httpx.TimeoutException:
                 if attempt == 1:
@@ -120,9 +130,14 @@ async def _call_provider(client, provider: dict, key: str, messages: list, max_t
 
             if resp.status_code == 200:
                 try:
-                    text = _extract_content(resp.json())
+                    text, truncated = _extract_content(resp.json())
                 except ValueError:
-                    text = ""
+                    text, truncated = "", False
+                if text and truncated:
+                    errors.append(f"{name}: output cut off at the token limit")
+                    logger.warning("%s/%s output truncated (finish_reason=length) -> next model", name, model)
+                    cut_off.append(text)
+                    break  # try the provider's next model, then the next provider
                 if text:
                     return text, model
                 errors.append(f"{name}: empty response")
@@ -154,7 +169,7 @@ async def _call_provider(client, provider: dict, key: str, messages: list, max_t
     return None
 
 
-async def ask(prompt_or_messages, system: str = CODE_SYSTEM_PROMPT, max_tokens: int = 8192) -> AIResult:
+async def ask(prompt_or_messages, system: str = CODE_SYSTEM_PROMPT, max_tokens: int = 16384) -> AIResult:
     if isinstance(prompt_or_messages, str):
         messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt_or_messages}]
     else:
@@ -165,15 +180,19 @@ async def ask(prompt_or_messages, system: str = CODE_SYSTEM_PROMPT, max_tokens: 
         raise AIError("No AI provider is configured. Ask the admin to set GROQ_API_KEY or GEMINI_API_KEY.")
 
     errors: list[str] = []
+    cut_off: list[str] = []
     async with httpx.AsyncClient(timeout=_timeout()) as client:
         for provider in providers:
             key = get_secret(provider["key_env"])
-            result = await _call_provider(client, provider, key, messages, max_tokens, errors)
+            result = await _call_provider(client, provider, key, messages, max_tokens, errors, cut_off)
             if result:
                 text, model = result
                 logger.info("AI answered via %s/%s (%d chars)", provider["name"], model, len(text))
                 return AIResult(text=text, provider=provider["name"], model=model)
     logger.error("All AI providers failed: %s", "; ".join(errors))
+    if cut_off:
+        raise AIError("The answer was cut off at the model's length limit, so I did not use it. "
+                      "Ask for a smaller or simpler result (fewer sections), or send Regenerate.")
     raise AIError(
         "All AI providers are unavailable right now (" + "; ".join(errors[:4]) + "). Try again in a minute."
     )
@@ -204,14 +223,15 @@ async def check_providers() -> list[dict]:
 
     async def probe(provider: dict) -> dict:
         key = get_secret(provider["key_env"])
-        model = provider["models"][0]
+        model = models_for(provider)[0]
         start = time.monotonic()
         status, detail = "error", ""
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
                 resp = await client.post(
                     provider["url"], headers=auth_headers(key, **{"Content-Type": "application/json"}),
-                    json={"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 5},
+                    json={"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 16,
+                          **provider.get("extra", {})},
                 )
             code = resp.status_code
             if code == 200:
@@ -232,3 +252,11 @@ async def check_providers() -> list[dict]:
                 "ms": int((time.monotonic() - start) * 1000)}
 
     return list(await asyncio.gather(*(probe(p) for p in configured_providers())))
+
+
+def is_complete_html(code: str) -> bool:
+    """A generated page must be closed; a missing </html> means the output was cut off."""
+    low = code.lower()
+    if "<html" not in low and "<!doctype" not in low:
+        return True  # not a full page; nothing to verify
+    return "</html>" in low and low.count("<script") <= low.count("</script>") and low.count("<style") <= low.count("</style>")

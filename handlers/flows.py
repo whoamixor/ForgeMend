@@ -10,7 +10,7 @@ from aiogram.types import (
 )
 
 from config import settings
-from services.ai_service import DEBUG_SYSTEM_PROMPT, AIError, ask, extract_code
+from services.ai_service import DEBUG_SYSTEM_PROMPT, AIError, ask, extract_code, is_complete_html
 from services.apk_builder import (
     MAX_TELEGRAM_FILE,
     ApkBuilderService,
@@ -86,6 +86,10 @@ async def run_ai_generation(message: Message, prompt: str, session: Session, ref
         return
 
     code = extract_code(result.text)
+    if not is_complete_html(code):
+        await progress.finish("⚠️ <b>The generated page was cut off</b> (no closing tags).\n<b>Fix:</b> ask for something "
+                              "smaller, or tap Regenerate.", build_actions_menu(False))
+        return
     session.last_code = code
     is_html = looks_like_html(code)
     ext = guess_extension(code)

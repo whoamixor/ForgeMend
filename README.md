@@ -20,7 +20,8 @@ tests/                    pytest suite
 ## Configuration
 
 Required: `BOT_TOKEN`. Recommended: `ADMIN_CHAT_ID`, `GITHUB_TOKEN`, `GITHUB_REPO` (owner/repo), and at least one AI key
-(`GROQ_API_KEY`, `GEMINI_API_KEY`, `IFLOW_API_KEY`, `QWEN_API_KEY`, `KIRO_API_KEY`, `NVIDIA_API_KEY`).
+(`GEMINI_API_KEY` primary, `GROQ_API_KEY` fallback). Models: Gemini `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`;
+Groq `openai/gpt-oss-120b`, `openai/gpt-oss-20b`. Override with `GEMINI_MODELS` / `GROQ_MODELS` (comma separated) if IDs change.
 Keys are sanitized: whitespace, newlines and a pasted `Bearer ` prefix are removed; placeholders such as `...` count as unset.
 
 ### Admin commands (private chat with `ADMIN_CHAT_ID` only)

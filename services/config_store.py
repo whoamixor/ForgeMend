@@ -8,6 +8,7 @@ file lives on a mounted volume.
 import json
 import logging
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,10 +20,9 @@ from utils.env import clean_secret, clean_value, mask_secret
 logger = logging.getLogger(__name__)
 
 SECRET_KEYS = (
-    "GEMINI_API_KEY", "GROQ_API_KEY", "IFLOW_API_KEY", "QWEN_API_KEY", "KIRO_API_KEY",
-    "NVIDIA_API_KEY", "GITHUB_TOKEN",
+    "GEMINI_API_KEY", "GROQ_API_KEY", "GITHUB_TOKEN",
 )
-PLAIN_KEYS = ("GITHUB_REPO", "ADMIN_CHAT_ID", "GITHUB_WORKFLOW_FILE", "GITHUB_REF")
+PLAIN_KEYS = ("GITHUB_REPO", "ADMIN_CHAT_ID", "GITHUB_WORKFLOW_FILE", "GITHUB_REF", "GEMINI_MODELS", "GROQ_MODELS")
 MANAGED_KEYS = SECRET_KEYS + PLAIN_KEYS
 
 
@@ -101,6 +101,8 @@ def validate(key: str, raw: str) -> str:
         if not value.lstrip("-").isdigit():
             raise ConfigError("ADMIN_CHAT_ID must be a numeric Telegram id (send /myid to see yours).")
         return value
+    if key in ("GEMINI_MODELS", "GROQ_MODELS") and not all(re.fullmatch(r"[\w./:-]+", m.strip()) for m in value.split(",")):
+        raise ConfigError("Models must be comma separated model IDs, e.g. gemini-3.8-flash,gemini-3.5-flash-lite.")
     if key == "GITHUB_WORKFLOW_FILE" and not value.endswith((".yml", ".yaml")):
         raise ConfigError("GITHUB_WORKFLOW_FILE must end in .yml or .yaml.")
     return value

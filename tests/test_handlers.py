@@ -92,3 +92,22 @@ async def test_build_without_github_is_friendly(env, monkeypatch):
     assert "Building" in out[-1]
     out = await say(env, "<html><body><div>hi</div></body></html>")
     assert "not configured" in out[-1]
+
+
+async def test_ai_flow_rejects_cut_off_page_and_accepts_complete(env, monkeypatch):
+    from handlers import flows
+    from services.ai_service import AIResult
+
+    async def cut(*a, **k):
+        return AIResult("```html\n<!DOCTYPE html><html><body><script>let a", "Gemini", "gemini-3.8-flash")
+
+    monkeypatch.setattr(flows, "ask", cut)
+    out = await say(env, "/ai make a calculator")
+    assert "cut off" in out[-1]
+
+    async def good(*a, **k):
+        return AIResult("```html\n<!DOCTYPE html><html><body>ok</body></html>\n```", "Gemini", "gemini-3.8-flash")
+
+    monkeypatch.setattr(flows, "ask", good)
+    out = await say(env, "/ai make a calculator")
+    assert "&lt;/html&gt;" in out[-1] and "via Gemini" in out[-1]

@@ -8,6 +8,7 @@ Env: APP_NAME PACKAGE_NAME VERSION_NAME VERSION_CODE ORIENTATION THEME_COLOR PER
 """
 import json
 import os
+import xml.etree.ElementTree as ET
 import re
 import shutil
 import sys
@@ -171,6 +172,14 @@ def darken(hex_color: str, factor: float = 0.8) -> str:
     return "#%02X%02X%02X" % (int(r * factor), int(g * factor), int(b * factor))
 
 
+def check_xml(path: Path) -> None:
+    """Fail the build early with a clear message if a patched XML file is not well-formed."""
+    try:
+        ET.parse(path)
+    except ET.ParseError as exc:
+        fail(f"{path.name} is not valid XML after patching: {exc}")
+
+
 def phase_android(root: Path) -> None:
     cfg = read_config()
     app = root / "android" / "app"
@@ -180,6 +189,7 @@ def phase_android(root: Path) -> None:
         if not f.is_file():
             fail(f"{f} not found (did `cap add android` run?)")
     manifest.write_text(patch_manifest(manifest.read_text(encoding="utf-8"), cfg), encoding="utf-8")
+    check_xml(manifest)
     gradle.write_text(patch_gradle(gradle.read_text(encoding="utf-8"), cfg), encoding="utf-8")
     colors = app / "src" / "main" / "res" / "values" / "colors.xml"
     colors.parent.mkdir(parents=True, exist_ok=True)
@@ -190,6 +200,7 @@ def phase_android(root: Path) -> None:
         f'    <color name="colorAccent">{cfg["color"]}</color>\n</resources>\n',
         encoding="utf-8",
     )
+    check_xml(colors)
     print(f"Configured Android: {cfg['package']} v{cfg['version_name']} ({cfg['version_code']}), "
           f"orientation={cfg['orientation']}, permissions={cfg['permissions'] or 'none'}")
 
