@@ -1,1 +1,54 @@
+name: Build APK
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        required: true
 
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with: { node-version: 20 }
+
+      - name: Extract ZIP
+        run: unzip input.zip -d www/
+
+      - name: Quality Gate (HTML Validation)
+        run: |
+          npx html-validate www/index.html || echo "::warning::HTML issues found"
+          test -f www/index.html || exit 1
+
+      - name: Install Capacitor
+        run: |
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "${{ inputs.app_name }}" com.example.app --web-dir=www
+
+      - name: Add Android
+        run: npx cap add android
+
+      - name: Sync
+        run: npx cap sync android
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build APK
+        run: |
+          cd android && chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
