@@ -1,0 +1,154 @@
+name: Build APK
+run-name: Build APK ${{ inputs.build_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Unique build id (set by the bot)
+        required: true
+      zip_path:
+        description: Path of the uploaded web project zip in this repo
+        required: true
+      app_name:
+        description: App display name
+        required: true
+      package_name:
+        description: Android application id (com.example.app)
+        required: false
+        default: com.example.app
+      version_name:
+        required: false
+        default: "1.0.0"
+      version_code:
+        required: false
+        default: "1"
+      orientation:
+        description: auto | portrait | landscape
+        required: false
+        default: auto
+      theme_color:
+        required: false
+        default: "#0f172a"
+      permissions:
+        description: Comma separated, e.g. CAMERA,VIBRATE
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Inputs are passed through env, never interpolated into shell scripts.
+      BUILD_ID: ${{ inputs.build_id }}
+      ZIP_PATH: ${{ inputs.zip_path }}
+      APP_NAME: ${{ inputs.app_name }}
+      PACKAGE_NAME: ${{ inputs.package_name }}
+      VERSION_NAME: ${{ inputs.version_name }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      ORIENTATION: ${{ inputs.orientation }}
+      THEME_COLOR: ${{ inputs.theme_color }}
+      PERMISSIONS: ${{ inputs.permissions }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate inputs
+        run: |
+          [[ "$BUILD_ID" =~ ^[a-f0-9]{6,32}$ ]] || { echo "::error::invalid build_id"; exit 1; }
+          [[ "$ZIP_PATH" =~ ^builds/[a-f0-9]{6,32}\.zip$ ]] || { echo "::error::invalid zip_path"; exit 1; }
+          test -f "$ZIP_PATH" || { echo "::error::$ZIP_PATH not found on this branch"; exit 1; }
+          python3 scripts/configure_android.py capacitor
+          rm -f capacitor.config.json
+
+      - name: Prepare web files
+        run: python3 scripts/prepare_web.py "$ZIP_PATH" www
+
+      - name: Quality gate (HTML)
+        run: |
+          test -f www/index.html
+          grep -qi "viewport" www/index.html || echo "::warning::index.html has no viewport meta tag; layout may look zoomed out on phones."
+          npx --yes html-validate www/index.html || echo "::warning::html-validate reported issues (build continues)."
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Create Capacitor project
+        run: |
+          mkdir -p cap && mv www cap/www
+          cd cap
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/assets
+          python3 ../scripts/configure_android.py capacitor
+          npx cap add android
+
+      - name: Icon and splash (optional)
+        continue-on-error: true
+        working-directory: cap
+        run: |
+          if [ -f www/icon.png ]; then
+            mkdir -p assets && cp www/icon.png assets/icon-only.png
+            [ -f www/splash.png ] && cp www/splash.png assets/splash.png || true
+            npx capacitor-assets generate --android --iconBackgroundColor "$THEME_COLOR" --splashBackgroundColor "$THEME_COLOR"
+          else
+            echo "No icon.png in the zip root; using the default icon."
+          fi
+
+      - name: Configure Android (manifest, version, orientation)
+        working-directory: cap
+        run: |
+          python3 ../scripts/configure_android.py android
+          npx cap sync android
+
+      - name: Build APK
+        working-directory: cap/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Name the APK
+        id: apk
+        run: |
+          SAFE=$(printf '%s' "$APP_NAME" | tr -c 'A-Za-z0-9' '_')
+          OUT="${SAFE}-v${VERSION_NAME}.apk"
+          cp cap/android/app/build/outputs/apk/debug/app-debug.apk "$OUT"
+          echo "file=$OUT" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: ${{ steps.apk.outputs.file }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ inputs.build_id }}
+          name: ${{ inputs.app_name }} v${{ inputs.version_name }}
+          body: |
+            Debug APK for **${{ inputs.app_name }}** (`${{ inputs.package_name }}`), version ${{ inputs.version_name }} (${{ inputs.version_code }}).
+          files: ${{ steps.apk.outputs.file }}
+          prerelease: true
