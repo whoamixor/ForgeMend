@@ -29,6 +29,35 @@ DEBUG_SYSTEM_PROMPT = """You are a senior engineer helping debug code. Reply in 
 Then the corrected code or command in a fenced code block with a language tag.
 Be concise and specific; do not repeat the user's input."""
 
+PYTHON_SYSTEM_PROMPT = """You are a senior Python engineer. Return ONE complete, runnable script:
+- correct imports, type hints, docstrings, a main() with an `if __name__ == "__main__":` guard
+- explicit error handling and timeouts for I/O and network calls; logging instead of bare prints
+- idiomatic standard library first; no placeholder stubs, TODOs or pseudo-code
+Return ONLY one fenced ```python block, no explanations."""
+
+ANDROID_SYSTEM_PROMPT = """You are a senior Android engineer (Kotlin or Java, as requested; Kotlin by default).
+Return complete, compilable components that fit a standard Gradle project:
+- package declaration, all imports, AndroidManifest entries and Gradle dependencies noted in comments
+- lifecycle-aware code (ViewModel, coroutines or executors), null-safety, proper error handling
+- no placeholder stubs, TODOs or elided bodies
+Return one fenced block per file, each preceded by its path on its own line."""
+
+_PY_RE = re.compile(r"\b(python|\.py|pip|asyncio|django|flask|fastapi)\b", re.I)
+_ANDROID_RE = re.compile(r"\b(kotlin|java|gradle|jetpack|compose|activity|fragment|\.kt)\b", re.I)
+_WEB_RE = re.compile(r"\b(html|web ?page|website|landing|css)\b", re.I)
+
+
+def system_for(prompt: str) -> str:
+    """Pick the system prompt for a request: Android, Python, otherwise the web default."""
+    if _WEB_RE.search(prompt):
+        return CODE_SYSTEM_PROMPT
+    if _ANDROID_RE.search(prompt):
+        return ANDROID_SYSTEM_PROMPT
+    if _PY_RE.search(prompt):
+        return PYTHON_SYSTEM_PROMPT
+    return CODE_SYSTEM_PROMPT
+
+
 RETRY_DELAY = 1.5  # seconds; tests set this to 0
 
 
@@ -167,7 +196,8 @@ async def _run_chain(messages: list, max_tokens: int, callers: dict, require_key
                 except Exception:
                     pass
     logger.error("All providers failed: %s", "; ".join(errors))
-    raise ProviderError(strings.ALL_FAILED)
+    reason = errors[-1] if errors else ""
+    raise ProviderError(f"{strings.ALL_FAILED} Reason: {reason}." if reason else strings.ALL_FAILED)
 
 
 async def ask(prompt_or_messages, system: str = CODE_SYSTEM_PROMPT, max_tokens: int = 8192, *,

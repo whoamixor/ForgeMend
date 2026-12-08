@@ -61,3 +61,14 @@ async def test_all_fail_user_message():
     callers = {"gemini": caller([], log, "gemini"), "groq": caller([], log, "groq")}
     with pytest.raises(ProviderError, match="All providers failed. Please try again later."):
         await ask("hi", callers=callers)
+
+
+def test_system_prompt_selection():
+    assert "Python" in providers.system_for("write a python script to rename files")
+    assert "Android" in providers.system_for("kotlin ViewModel for login")
+    assert providers.system_for("a landing page") == providers.CODE_SYSTEM_PROMPT
+
+
+def test_groq_models_active():
+    assert "openai/gpt-oss-120b" in constants.GROQ_MODELS
+    assert not any("llama" in m for m in constants.GROQ_MODELS)

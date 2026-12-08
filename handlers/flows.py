@@ -11,7 +11,7 @@ from aiogram.types import (
 )
 
 from config import settings
-from bot.providers import DEBUG_SYSTEM_PROMPT, ProviderError as AIError, ask, extract_code
+from bot.providers import DEBUG_SYSTEM_PROMPT, ProviderError as AIError, ask, extract_code, system_for
 from services.apk_builder import (
     MAX_TELEGRAM_FILE,
     ApkBuilderService,
@@ -84,7 +84,7 @@ async def run_ai_generation(message: Message, prompt: str, session: Session, ref
         async def call():
             if debug:
                 return await ask(full_prompt, DEBUG_SYSTEM_PROMPT, 2048, on_notice=notice)
-            return await ask(full_prompt, on_notice=notice)
+            return await ask(full_prompt, system_for(full_prompt), on_notice=notice)
 
         _, res = await run_steps(message, [
             (strings.S_VALIDATING, validate), (strings.S_GENERATING, call), (strings.S_POLISHING, None),
