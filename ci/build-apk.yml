@@ -1,0 +1,163 @@
+name: Build APK
+run-name: Build APK ${{ inputs.build_id }} (${{ inputs.app_name }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Unique build id (used to match this run and name the artifact)
+        required: true
+        type: string
+      app_name:
+        description: App display name
+        required: true
+        type: string
+      zip_path:
+        description: Path of the uploaded project zip on the zip_ref branch
+        required: true
+        type: string
+      zip_ref:
+        description: Branch holding the uploaded zip
+        required: false
+        default: apk-inputs
+        type: string
+      package_name:
+        description: Android package name
+        required: false
+        default: com.forgemend.app
+        type: string
+      version_name:
+        description: Version name
+        required: false
+        default: "1.0.0"
+        type: string
+      version_code:
+        description: Version code
+        required: false
+        default: "1"
+        type: string
+      orientation:
+        description: auto, portrait or landscape
+        required: false
+        default: auto
+        type: string
+      theme_color:
+        description: Theme color as #RRGGBB
+        required: false
+        default: "#4F46E5"
+        type: string
+      permissions:
+        description: Comma separated - camera, microphone, location, vibration, notification
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      APP_NAME: ${{ inputs.app_name }}
+      ZIP_PATH: ${{ inputs.zip_path }}
+      PACKAGE_NAME: ${{ inputs.package_name }}
+      VERSION_NAME: ${{ inputs.version_name }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      ORIENTATION: ${{ inputs.orientation }}
+      THEME_COLOR: ${{ inputs.theme_color }}
+      PERMISSIONS: ${{ inputs.permissions }}
+    steps:
+      - name: Checkout build tooling
+        uses: actions/checkout@v4
+
+      - name: Checkout uploaded project
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.zip_ref }}
+          path: _inputs
+          persist-credentials: false
+
+      - name: Extract ZIP safely
+        run: |
+          test -f "_inputs/$ZIP_PATH" || { echo "::error::Uploaded zip _inputs/$ZIP_PATH not found on ${{ inputs.zip_ref }}"; exit 1; }
+          python3 ci/safe_extract.py "_inputs/$ZIP_PATH" www
+
+      - name: Prepare web assets, icons and Capacitor config
+        run: python3 ci/configure_android.py web
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Capacitor
+        run: |
+          npm init -y
+          npm install @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/assets@^3
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Generate icon and splash (optional)
+        run: |
+          if [ -d assets ]; then
+            npx capacitor-assets generate --android --iconBackgroundColor "$THEME_COLOR" --splashBackgroundColor "$THEME_COLOR" \
+              || echo "::warning::icon/splash generation failed (icon.png needs 1024x1024, splash.png 2732x2732); using defaults"
+          fi
+
+      - name: Configure Android (manifest, version, theme, permissions)
+        run: python3 ci/configure_android.py android
+
+      - name: Sync web assets
+        run: npx cap sync android
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Name the APK
+        id: apk
+        run: |
+          slug=$(printf '%s' "$APP_NAME" | tr -c 'A-Za-z0-9' '-' | sed 's/--*/-/g; s/^-//; s/-$//')
+          out="${slug:-app}-${VERSION_NAME}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$out"
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ inputs.build_id }}
+          path: ${{ steps.apk.outputs.file }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_FILE: ${{ steps.apk.outputs.file }}
+        run: |
+          gh release create "apk-$BUILD_ID" "$APK_FILE" \
+            --repo "${{ github.repository }}" \
+            --title "$APP_NAME $VERSION_NAME" \
+            --notes "Debug APK for $APP_NAME ($PACKAGE_NAME) version $VERSION_NAME ($VERSION_CODE). Build $BUILD_ID." \
+            --prerelease \
+            || echo "::warning::Could not create release (check workflow permissions: contents write)"

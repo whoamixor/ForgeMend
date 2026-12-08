@@ -1,6 +1,8 @@
 import time
 from collections import defaultdict, deque
-from typing import Any, Awaitable, Callable, Deque, Dict
+from collections.abc import Awaitable, Callable
+from typing import Any
+
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
@@ -9,13 +11,13 @@ class SlidingWindowRateLimitMiddleware(BaseMiddleware):
     def __init__(self, max_requests: int = 10, window_seconds: int = 60) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
-        self._hits: Dict[int, Deque[float]] = defaultdict(deque)
+        self._hits: dict[int, deque[float]] = defaultdict(deque)
 
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> Any:
         user = None
         if isinstance(event, (Message, CallbackQuery)):
