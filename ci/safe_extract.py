@@ -53,40 +53,58 @@ def safe_members(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     return members
 
 
-def common_root(names: list[str]) -> str:
-    """Single top-level folder shared by all files (e.g. 'project/'), else ''."""
-    tops = {n.split("/", 1)[0] for n in names if "/" in n}
-    flat = [n for n in names if "/" not in n]
-    if len(tops) == 1 and not flat:
-        return tops.pop() + "/"
-    return ""
+def resolve_entry(names: list[str]) -> tuple[str, str]:
+    """Locate the web entry point. Returns (root_prefix, entry_name_relative_to_root).
 
-
-def find_index(names: list[str]) -> str:
-    """Path of index.html: at the root (after stripping a single wrapper folder)."""
-    root = common_root(names)
-    stripped = [n[len(root):] for n in names]
-    return "index.html" if "index.html" in stripped else ""
+    1. index.html at the root, or in a single wrapper folder, or the shallowest index.html.
+    2. Otherwise a single .html file anywhere (it is renamed to index.html on extraction).
+    Raises UnsafeZip with instructions when nothing usable is found.
+    """
+    htmls = [n for n in names if n.lower().endswith((".html", ".htm"))]
+    indexes = [n for n in htmls if n.rsplit("/", 1)[-1].lower() == "index.html"]
+    if indexes:
+        depth = min(n.count("/") for n in indexes)
+        best = sorted(n for n in indexes if n.count("/") == depth)
+        if len(best) > 1:
+            raise UnsafeZip(
+                "Found several index.html files at the same level (" + ", ".join(best[:4]) + "). "
+                "Zip only the one app folder, with its index.html at the root of the ZIP.")
+        n = best[0]
+        root = n.rsplit("/", 1)[0] + "/" if "/" in n else ""
+        return root, n[len(root):]
+    if len(htmls) == 1:
+        n = htmls[0]
+        root = n.rsplit("/", 1)[0] + "/" if "/" in n else ""
+        return root, n[len(root):]
+    if htmls:
+        raise UnsafeZip("No index.html found, and the ZIP has several HTML files (" + ", ".join(htmls[:5])
+                        + "). Rename your main page to index.html and put it at the ZIP root.")
+    raise UnsafeZip("No HTML page found in the ZIP. Select the files inside your project folder (not the folder "
+                    "itself), so that index.html is at the ZIP root, then zip and upload again.")
 
 
 def extract(zip_path: str, dest: str) -> int:
     with zipfile.ZipFile(zip_path) as zf:
         members = safe_members(zf)
         names = [_clean(m.filename) for m in members]
-        root = common_root(names)
-        if not find_index(names):
-            raise UnsafeZip("index.html not found at the root of the archive.")
+        root, entry = resolve_entry(names)
         os.makedirs(dest, exist_ok=True)
         real_dest = os.path.realpath(dest)
+        count = 0
         for info, name in zip(members, names):
+            if not name.startswith(root):
+                continue  # outside the app folder
             rel = name[len(root):]
+            if rel == entry:
+                rel = "index.html"
             target = os.path.realpath(os.path.join(dest, rel))
             if not target.startswith(real_dest + os.sep):
                 raise UnsafeZip(f"Unsafe path in archive: {info.filename!r}")
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with zf.open(info) as src, open(target, "wb") as out:
                 shutil.copyfileobj(src, out)
-    return len(members)
+            count += 1
+    return count
 
 
 if __name__ == "__main__":

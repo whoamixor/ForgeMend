@@ -1,32 +1,45 @@
-# Telegram App Builder Bot
+# ForgeMend
 
-Production-grade Telegram bot architecture for generating code with multi-provider AI fallback and building Android APKs via Capacitor and GitHub Actions.
+Telegram bot that generates responsive web UIs with a multi-provider AI fallback chain and builds Android APKs
+(Capacitor) through GitHub Actions. Runs as a single process: `web: python bot.py` (Railway).
 
-## Architecture Overview
+## Layout
 
 ```text
-telegram-app-builder-bot/
-├── bot.py                    # Entry point (webhook + polling fallback)
-├── config.py                 # Pydantic settings
-├── requirements.txt
-├── Procfile
-├── .env.example
-├── services/
-│   ├── ai_service.py         # Multi-provider fallback (OmniRoute-style)
-│   ├── apk_builder.py        # GitHub Actions trigger + artifact fetch
-│   ├── self_healer.py        # Error recovery & admin alerts
-│   └── quality_validator.py  # Pre-build HTML/JS/CSS validation
-├── handlers/
-│   ├── commands.py           # /start, /help, /build, /ai
-│   ├── callbacks.py          # Inline menu callbacks
-│   └── documents.py          # ZIP upload handling
-├── middlewares/
-│   ├── throttling.py         # Rate limiting (SlidingWindow)
-│   └── logging.py            # Structured JSON logs
-├── utils/
-│   ├── ui.py                 # Professional keyboards & animations
-│   └── formatters.py         # Markdown/HTML safe formatting
-└── .github/
-    └── workflows/
-        └── build-apk.yml     # Capacitor build + quality gate
+bot.py                    entry point: logging, config check, health server (/health), polling or webhook
+config.py                 settings from env (never crashes on missing optional keys)
+handlers/                 commands.py, admin.py (keys), callbacks.py, documents.py, flows.py (AI + build flows)
+services/                 ai_service.py, apk_builder.py, config_store.py, quality_validator.py, self_healer.py
+middlewares/              throttling.py, logging.py
+utils/                    env.py (sanitizing), validators.py, session.py, formatters.py, progress.py, ui.py
+ci/                       build-apk.yml (source of truth), configure_android.py, safe_extract.py
+.github/workflows/        main.yml (CI), build-apk.yml (must equal ci/build-apk.yml)
+tests/                    pytest suite
+```
+
+## Configuration
+
+Required: `BOT_TOKEN`. Recommended: `ADMIN_CHAT_ID`, `GITHUB_TOKEN`, `GITHUB_REPO` (owner/repo), and at least one AI key
+(`GROQ_API_KEY`, `GEMINI_API_KEY`, `IFLOW_API_KEY`, `QWEN_API_KEY`, `KIRO_API_KEY`, `NVIDIA_API_KEY`).
+Keys are sanitized: whitespace, newlines and a pasted `Bearer ` prefix are removed; placeholders such as `...` count as unset.
+
+### Admin commands (private chat with `ADMIN_CHAT_ID` only)
+
+| Command | Effect |
+|---|---|
+| `/keys` (`/config`) | list managed keys, masked, with buttons to set each |
+| `/setkey NAME value` | validate, apply immediately and save; your message is deleted and only a masked value is echoed |
+| `/delkey NAME` | remove a runtime override |
+| `/status` | live provider checks, GitHub repo/workflow check, config store state |
+| `/myid` | anyone: shows their Telegram id (to fill `ADMIN_CHAT_ID`) |
+
+Runtime changes are saved to `$RAILWAY_VOLUME_MOUNT_PATH/forgemend_config.json` (or `CONFIG_STORE_PATH`, default `./data/`).
+Without a volume Railway's disk is ephemeral and the change is lost on redeploy; set the variable in Railway as well.
+`BOT_TOKEN` is not changeable from chat. Stored secrets are plaintext on the volume (file mode 600).
+
+## Development
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest -q
 ```

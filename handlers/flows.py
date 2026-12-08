@@ -139,9 +139,9 @@ async def start_build(message: Message, session: Session, zip_bytes: bytes, heal
         validation = validate_zip_archive(zip_bytes)
         if not validation.valid:
             errs = "\n".join(f"• {html.escape(e)}" for e in validation.errors)
-            await progress.finish(f"❌ <b>Quality gate failed</b>\n<b>Cause:</b>\n{errs}\n<b>Fix:</b> make sure "
-                                  "<code>index.html</code> is at the ZIP root.", back_menu())
+            await progress.finish(f"❌ <b>Quality gate failed</b>\n<b>Cause and fix:</b>\n{errs}", back_menu())
             return
+        notes = "".join(f"\nℹ️ {html.escape(w)}" for w in validation.warnings if "viewport" not in w)
         progress.step(1)
         await builder.upload_input_zip(zip_bytes, build_id, session.app_name)
         progress.step(2)
@@ -171,7 +171,7 @@ async def start_build(message: Message, session: Session, zip_bytes: bytes, heal
             apk = await builder.fetch_apk(int(result.run["id"]), build_id)
         except GitHubError as exc:
             logger.warning("artifact fetch failed: %s", exc)
-        caption = f"✅ <b>APK ready</b>\n{_summary(session)}"
+        caption = f"✅ <b>APK ready</b>\n{_summary(session)}{notes}"
         if apk and len(apk[1]) <= MAX_TELEGRAM_FILE:
             await progress.delete()
             await message.answer_document(BufferedInputFile(apk[1], filename=apk[0]), caption=caption, reply_markup=links)

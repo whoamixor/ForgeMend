@@ -11,7 +11,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from config import settings
+from config import normalize_repo, settings
+from utils.env import auth_headers, clean_secret
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ class GitHubError(RuntimeError):
 def hint_for(status: int, action: str, detail: str = "") -> str:
     detail = f" GitHub said: {detail[:200]}" if detail else ""
     hints = {
-        401: "GITHUB_TOKEN is invalid or expired. Create a new token and update it in Railway variables.",
+        401: "GITHUB_TOKEN is invalid or expired. Create a new token and send it with /setkey GITHUB_TOKEN <token>.",
         403: "GITHUB_TOKEN lacks permission or is rate limited. Use a classic token with 'repo' + 'workflow' "
              "scopes, or a fine-grained token with Contents, Actions and Workflows write access to the repo.",
         404: "Repository or workflow not found. Check GITHUB_REPO is exactly owner/repo, that "
@@ -65,8 +66,8 @@ def new_build_id() -> str:
 
 class ApkBuilderService:
     def __init__(self, token=None, repo=None, workflow_file=None, ref=None, input_branch=None) -> None:
-        self.token = token or settings.github_token
-        self.repo = repo or settings.github_repo
+        self.token = clean_secret(token) if token is not None else settings.github_token
+        self.repo = normalize_repo(repo) if repo is not None else settings.github_repo
         self.workflow_file = workflow_file or settings.github_workflow_file
         self.ref = ref or settings.github_ref
         self.input_branch = input_branch or settings.github_input_branch
@@ -78,14 +79,14 @@ class ApkBuilderService:
 
     def _ensure(self) -> None:
         if not self.configured:
-            raise GitHubError("APK builds are not configured: set GITHUB_TOKEN and GITHUB_REPO (owner/repo) on Railway.")
+            raise GitHubError("APK builds are not configured: set GITHUB_TOKEN and GITHUB_REPO (owner/repo) "
+                              "with /setkey (admin) or in Railway variables.")
 
     def _headers(self) -> dict:
-        return {
-            "Authorization": f"Bearer {self.token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        }
+        try:
+            return auth_headers(self.token, Accept="application/vnd.github+json", **{"X-GitHub-Api-Version": "2022-11-28"})
+        except ValueError:
+            raise GitHubError("GITHUB_TOKEN is empty or invalid. Send /setkey GITHUB_TOKEN <token> to the bot.") from None
 
     async def _request(self, client, method: str, path: str, action: str, ok=(200, 201, 204), **kw):
         url = path if path.startswith("http") else f"{self.base_url}{path}"

@@ -86,5 +86,12 @@ def load_settings() -> Settings:
 settings = load_settings()
 
 
+def reload_settings() -> Settings:
+    """Re-read the environment into the shared ``settings`` object (in place)."""
+    fresh = load_settings()
+    settings.__dict__.update(fresh.__dict__)
+    return settings
+
+
 def is_admin(user_id: int | None) -> bool:
     return settings.admin_chat_id is not None and user_id == settings.admin_chat_id

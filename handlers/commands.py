@@ -7,7 +7,8 @@ from aiogram.types import Message
 
 from config import is_admin, settings
 from handlers.flows import run_ai_generation
-from services.ai_service import PROVIDERS, configured_providers
+from services import config_store
+from services.ai_service import PROVIDERS, check_providers
 from services.apk_builder import ApkBuilderService
 from utils.formatters import format_duration
 from utils.session import SessionStore
@@ -37,7 +38,9 @@ HELP_TEXT = (
     "/build [name] — build an APK from a ZIP or pasted HTML\n"
     "/settings — show app settings\n"
     "/name · /package · /version · /theme · /orientation · /permissions\n"
-    "/status — diagnostics (admin only)\n\n"
+    "/status — diagnostics (admin only)\n"
+    "/keys · /setkey NAME value · /delkey NAME — manage keys (admin only)\n"
+    "/myid — show your Telegram id\n\n"
     "ZIP rules: <code>index.html</code> in the root; optional <code>icon.png</code> and "
     "<code>splash.png</code> in the root; max 20 MB."
 )
@@ -142,12 +145,25 @@ async def cmd_status(message: Message) -> None:
              f"{mark(settings.github_token)} GITHUB_TOKEN",
              f"{mark(settings.github_repo)} GITHUB_REPO <code>{html.escape(settings.github_repo or settings.github_repo_raw or 'unset')}</code>",
              "", "<b>AI providers</b>"]
-    active = {p["name"] for p in configured_providers()}
+    checks = {c["name"]: c for c in await check_providers()}
     for p in PROVIDERS:
-        lines.append(f"{mark(p['name'] in active)} {html.escape(p['name'])} ({p['key_env']})")
+        c = checks.get(p["name"])
+        if c is None:
+            lines.append(f"⬜ {html.escape(p['name'])}: no key ({p['key_env']})")
+        elif c["status"] == "ok":
+            lines.append(f"✅ {html.escape(p['name'])}: working ({c['ms']} ms)")
+        elif c["status"] == "limited":
+            lines.append(f"🟡 {html.escape(p['name'])}: {html.escape(c['detail'])}")
+        else:
+            lines.append(f"❌ {html.escape(p['name'])}: {html.escape(c['detail'])}")
+    if not checks:
+        lines.append("⚠️ No AI key configured. Use /setkey GROQ_API_KEY &lt;key&gt;.")
     lines += ["", "<b>GitHub</b>"]
     for ok, text in await ApkBuilderService().diagnose():
         lines.append(f"{mark(ok)} {html.escape(text)}")
+    lines += ["", "<b>Config store</b>",
+              f"{'✅ durable (volume)' if config_store.is_durable() else '⚠️ ephemeral (resets on redeploy)'}: "
+              f"<code>{html.escape(str(config_store.store_path()))}</code>"]
     for w in settings.warnings:
         lines.append(f"⚠️ {html.escape(w)}")
     await wait.edit_text("\n".join(lines), reply_markup=back_menu())

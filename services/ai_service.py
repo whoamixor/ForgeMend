@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from utils.env import get_int, get_secret
+from utils.env import auth_headers, get_int, get_secret
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ async def _call_provider(client, provider: dict, key: str, messages: list, max_t
             try:
                 resp = await client.post(
                     provider["url"],
-                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    headers=auth_headers(key, **{"Content-Type": "application/json"}),
                     json={"model": model, "messages": messages, "temperature": 0.3, "max_tokens": max_tokens},
                 )
             except httpx.TimeoutException:
@@ -194,9 +194,41 @@ def extract_code(text: str) -> str:
     return stripped.strip()
 
 
-async def generate_code(prompt: str) -> str:
-    return extract_code((await ask(prompt, CODE_SYSTEM_PROMPT)).text)
-
-
 async def generate_text(prompt: str, system: str = DEBUG_SYSTEM_PROMPT, max_tokens: int = 2048) -> str:
     return (await ask(prompt, system, max_tokens)).text
+
+
+async def check_providers() -> list[dict]:
+    """Live one-token probe per configured provider, for /status. Never includes key material."""
+    import time
+
+    async def probe(provider: dict) -> dict:
+        key = get_secret(provider["key_env"])
+        model = provider["models"][0]
+        start = time.monotonic()
+        status, detail = "error", ""
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
+                resp = await client.post(
+                    provider["url"], headers=auth_headers(key, **{"Content-Type": "application/json"}),
+                    json={"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 5},
+                )
+            code = resp.status_code
+            if code == 200:
+                status = "ok"
+            elif code in (401, 403):
+                status, detail = "rejected", f"key rejected (HTTP {code})"
+            elif code == 404:
+                status, detail = "model", f"model {model} not found"
+            elif code == 429:
+                status, detail = "limited", "rate limited (key is valid)"
+            else:
+                detail = f"HTTP {code}"
+        except httpx.TimeoutException:
+            detail = "timed out"
+        except (httpx.HTTPError, ValueError) as exc:
+            detail = f"network error ({type(exc).__name__})"
+        return {"name": provider["name"], "status": status, "detail": detail,
+                "ms": int((time.monotonic() - start) * 1000)}
+
+    return list(await asyncio.gather(*(probe(p) for p in configured_providers())))

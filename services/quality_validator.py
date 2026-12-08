@@ -3,7 +3,7 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 
-from ci.safe_extract import UnsafeZip, common_root, find_index, safe_members
+from ci.safe_extract import UnsafeZip, resolve_entry, safe_members
 
 MAX_UPLOAD = 20 * 1024 * 1024  # Telegram bot download limit
 
@@ -42,13 +42,16 @@ def validate_zip_archive(zip_bytes: bytes) -> ValidationResult:
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
             members = safe_members(zf)
             names = [m.filename.replace("\\", "/") for m in members]
-            if not find_index(names):
-                return ValidationResult(False, ["index.html must be at the root of the ZIP (or in a single wrapper folder)."])
-            root = common_root(names)
-            html = zf.read(root + "index.html").decode("utf-8", errors="ignore")
+            root, entry = resolve_entry(names)
+            by_name = {m.filename.replace("\\", "/"): m for m in members}
+            html = zf.read(by_name[root + entry]).decode("utf-8", errors="ignore")
             res = validate_html_content(html)
             errors += res.errors
             warnings += res.warnings
+            if root:
+                warnings.append(f"Using the app inside folder '{root.rstrip('/')}' as the project root.")
+            if entry != "index.html":
+                warnings.append(f"Using {entry} as the entry page (renamed to index.html).")
             for opt in ("icon.png", "splash.png"):
                 if root + opt in names:
                     warnings.append(f"Custom {opt} found and will be used.")

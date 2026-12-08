@@ -50,8 +50,15 @@ def test_session_settings():
 def test_zip_validation():
     assert validate_zip_archive(wrap_html_in_zip("<html><meta name=viewport></html>")).valid
     assert validate_zip_archive(make_zip({"app/index.html": "<div>x</div>"})).valid
-    assert not validate_zip_archive(make_zip({"a/b/index.html": "<div>x</div>"})).valid
-    assert not validate_zip_archive(make_zip({"x.txt": "hi"})).valid
+    assert validate_zip_archive(make_zip({"a/b/index.html": "<div>x</div>", "a/b/app.js": "1", "a/readme.txt": "x"})).valid
+    r = validate_zip_archive(make_zip({"site/home.html": "<div>x</div>", "site/a.css": ""}))
+    assert r.valid and any("renamed" in w for w in r.warnings)
+    r = validate_zip_archive(make_zip({"a.html": "<div>", "b.html": "<div>"}))
+    assert not r.valid and "index.html" in r.errors[0]
+    r = validate_zip_archive(make_zip({"p1/index.html": "<div>", "p2/index.html": "<div>"}))
+    assert not r.valid and "several" in r.errors[0]
+    r = validate_zip_archive(make_zip({"x.txt": "hi"}))
+    assert not r.valid and "inside your project folder" in r.errors[0]
     assert not validate_zip_archive(b"notzip").valid
     assert not validate_zip_archive(b"").valid
     assert not validate_zip_archive(make_zip({"../evil.html": "x", "index.html": "<div>"})).valid
@@ -63,6 +70,9 @@ def test_safe_extract(tmp_path):
     z.write_bytes(make_zip({"proj/index.html": "<div>", "proj/js/a.js": "1", "__MACOSX/x": "x"}))
     assert se.extract(str(z), str(tmp_path / "www")) == 2
     assert (tmp_path / "www" / "index.html").exists() and (tmp_path / "www" / "js" / "a.js").exists()
+    z.write_bytes(make_zip({"only/page.html": "<div>", "only/s.css": "1", "other/x.txt": "y"}))
+    assert se.extract(str(z), str(tmp_path / "w1")) == 2
+    assert (tmp_path / "w1" / "index.html").read_text() == "<div>" and not (tmp_path / "w1" / "x.txt").exists()
     z.write_bytes(make_zip({"index.html": "x", "/abs.txt": "x"}))
     with pytest.raises(se.UnsafeZip):
         se.extract(str(z), str(tmp_path / "w2"))

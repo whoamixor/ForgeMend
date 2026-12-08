@@ -27,7 +27,7 @@ class FakeSession(BaseSession):
 
 @pytest.fixture
 def env():
-    for r in (botmod.commands.router, botmod.callbacks.router, botmod.documents.router):
+    for r in (botmod.commands.router, botmod.admin.router, botmod.callbacks.router, botmod.documents.router):
         r._parent_router = None  # routers are module singletons; allow one dispatcher per test
     sess = FakeSession()
     b = Bot("123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", session=sess)
@@ -88,8 +88,6 @@ async def test_ai_without_keys_is_friendly(env, monkeypatch):
 
 async def test_build_without_github_is_friendly(env, monkeypatch):
     monkeypatch.setattr("config.settings.github_token", None)
-    from handlers import flows
-    from services.quality_validator import wrap_html_in_zip
     out = await say(env, "/build Shop")
     assert "Building" in out[-1]
     out = await say(env, "<html><body><div>hi</div></body></html>")

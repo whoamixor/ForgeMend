@@ -27,9 +27,10 @@ from aiogram.types import ErrorEvent
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 
 from config import settings
-from handlers import callbacks, commands, documents
+from handlers import admin, callbacks, commands, documents
 from middlewares.logging import StructuredLoggingMiddleware
 from middlewares.throttling import SlidingWindowRateLimitMiddleware
+from services import config_store
 from services.ai_service import configured_providers
 from services.self_healer import SelfHealer
 from utils.session import SessionStore
@@ -59,6 +60,7 @@ def build_dispatcher(bot: Bot) -> Dispatcher:
     dp.callback_query.middleware(
         SlidingWindowRateLimitMiddleware(settings.rate_limit_requests * 2, settings.rate_limit_window_seconds))
     dp.include_router(commands.router)
+    dp.include_router(admin.router)
     dp.include_router(callbacks.router)
     dp.include_router(documents.router)
 
@@ -86,6 +88,9 @@ async def start_health_server(app: web.Application) -> web.AppRunner:
 
 async def main() -> int:
     log.info("Starting ForgeMend bot")
+    applied = config_store.load_into_environ()
+    if applied:
+        log.info("Applied %d saved runtime override(s): %s", len(applied), ", ".join(applied))
     if settings.problems:
         for p in settings.problems:
             log.error("CONFIG ERROR: %s", p)

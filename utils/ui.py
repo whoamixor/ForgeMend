@@ -27,7 +27,8 @@ def main_menu(is_admin: bool = False) -> InlineKeyboardMarkup:
     kb.button(text="ℹ️ Help", callback_data="help")
     if is_admin:
         kb.button(text="🩺 Diagnostics", callback_data="self_heal")
-        kb.adjust(2, 2, 1)
+        kb.button(text="🔑 Keys", callback_data="keys")
+        kb.adjust(2, 2, 2)
     else:
         kb.adjust(2, 2)
     return kb.as_markup()
