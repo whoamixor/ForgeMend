@@ -46,12 +46,19 @@ def validate_zip_archive(zip_bytes: bytes) -> ValidationResult:
             if not names:
                 return ValidationResult(valid=False, errors=["ZIP archive contains no files."])
 
-            has_index = any(n.endswith("index.html") for n in names)
-            if not has_index:
+            names = [n for n in names if "__MACOSX" not in n]
+            if any(n.startswith(("/", "\\")) or ".." in n.split("/") for n in names):
+                return ValidationResult(valid=False, errors=["ZIP contains unsafe file paths."])
+            indexes = [n for n in names if n.rsplit("/", 1)[-1] == "index.html"]
+            if not indexes:
                 errors.append("ZIP archive must contain an index.html file.")
                 return ValidationResult(valid=False, errors=errors, warnings=warnings)
 
-            index_name = next(n for n in names if n.endswith("index.html"))
+            index_name = min(indexes, key=lambda n: n.count("/"))
+            if sum(i.file_size for i in zf.infolist()) > 250 * 1024 * 1024:
+                return ValidationResult(valid=False, errors=["ZIP is too large when unpacked (limit 250 MB)."])
+            if not any(n.rsplit("/", 1)[-1] == "icon.png" for n in names):
+                warnings.append("No icon.png in the ZIP; the default launcher icon will be used.")
             html_data = zf.read(index_name).decode("utf-8", errors="ignore")
             html_res = validate_html_content(html_data)
             errors.extend(html_res.errors)

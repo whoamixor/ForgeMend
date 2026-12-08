@@ -36,5 +36,8 @@ class SlidingWindowRateLimitMiddleware(BaseMiddleware):
                 return None
 
             q.append(now)
+            if len(self._hits) > 5000:  # drop idle users to bound memory
+                for uid in [u for u, d in self._hits.items() if not d or now - d[-1] > self.window_seconds]:
+                    self._hits.pop(uid, None)
 
         return await handler(event, data)
