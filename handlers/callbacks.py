@@ -1,206 +1,202 @@
-import asyncio
 import html
+import logging
+
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
+from config import is_admin
 from handlers.commands import HELP_TEXT, WELCOME_TEXT
-from services.ai_service import generate_code
-from services.apk_builder import ApkBuilderService
-from services.quality_validator import validate_html_content, wrap_html_in_zip
+from handlers.flows import build_from_html, run_ai_generation
 from services.self_healer import SelfHealer
-from utils.formatters import format_code_block
-from utils.ui import back_menu, build_actions_menu, main_menu, send_with_animation
+from utils.formatters import guess_extension
+from utils.session import SessionStore
+from utils.ui import (
+    back_menu,
+    main_menu,
+    send_with_animation,
+    settings_menu,
+    settings_text,
+)
 
+logger = logging.getLogger(__name__)
 router = Router()
 
-
-async def run_ai_generation(message: Message, prompt: str, user_sessions: dict) -> None:
-    await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
-    await asyncio.sleep(0.3)
-    status = await message.answer("⚡ Generating code via AI fallback chain...")
-
-    code = await generate_code(prompt)
-    session = user_sessions.setdefault(
-        message.from_user.id, {"mode": None, "app_name": "MyProApp", "last_code": ""}
-    )
-    session["last_code"] = code
-
-    is_html = "<html" in code.lower() or "<!doctype html" in code.lower()
-    formatted = format_code_block(code)
-
-    if len(formatted) > 3900:
-        ext = "html" if is_html else "py"
-        doc = BufferedInputFile(code.encode("utf-8"), filename=f"generated.{ext}")
-        await status.delete()
-        await message.answer_document(
-            doc,
-            caption="✅ Code generated.",
-            reply_markup=build_actions_menu(show_build=is_html),
-        )
-    else:
-        await status.edit_text(formatted, reply_markup=build_actions_menu(show_build=is_html))
+SET_PROMPTS = {
+    "name": ("awaiting_name", "✏️ Send the app name (max 30 characters):"),
+    "package": ("awaiting_package", "📦 Send the package name, e.g. <code>com.example.myapp</code>:"),
+    "version": ("awaiting_version", "🔢 Send the version like <code>1.2.3</code> or <code>1.2.3 12</code>:"),
+    "theme": ("awaiting_theme", "🎨 Send a hex color like <code>#4F46E5</code>:"),
+}
+SETTERS = {
+    "awaiting_name": "set_name", "awaiting_package": "set_package", "awaiting_version": "set_version",
+    "awaiting_theme": "set_theme", "awaiting_orientation": "set_orientation",
+    "awaiting_permissions": "set_permissions",
+}
 
 
-async def trigger_html_build(
-    message: Message,
-    app_name: str,
-    html_code: str,
-    healer: SelfHealer,
-) -> None:
-    validation = validate_html_content(html_code)
-    if not validation.valid:
-        err_text = "\n".join(f"• {html.escape(e)}" for e in validation.errors)
-        await message.answer(f"❌ <b>Quality Gate Failed</b>\n{err_text}", reply_markup=back_menu())
-        return
-
-    status = await message.answer(
-        f"⚙️ Preparing <code>{html.escape(app_name)}</code> APK build..."
-    )
-    zip_bytes = wrap_html_in_zip(html_code)
-    builder = ApkBuilderService()
-
+async def _edit(callback: CallbackQuery, text: str, markup=None) -> None:
     try:
-        await builder.upload_input_zip(zip_bytes, app_name)
-        await builder.trigger_workflow(app_name=app_name)
-    except Exception as exc:
-        await healer.report_and_heal(exc, context=f"trigger_html_build:{app_name}")
-        raise
-
-    await status.edit_text(
-        f"🚀 Workflow dispatched for <b>{html.escape(app_name)}</b>.\n"
-        "Waiting for GitHub Actions build to complete..."
-    )
-
-    run = await builder.wait_for_latest_run()
-    conclusion = run.get("conclusion")
-    run_id = run.get("id")
-    html_url = run.get("html_url", "")
-
-    if conclusion == "success" and run_id:
-        artifact_url = await builder.get_artifact_download_url(int(run_id))
-        link_line = (
-            f"\n📦 Artifact API URL: <code>{html.escape(artifact_url)}</code>"
-            if artifact_url
-            else ""
-        )
-        await status.edit_text(
-            f"✅ <b>APK Build Succeeded</b> for <b>{html.escape(app_name)}</b>!\n"
-            f"🔗 Run: <a href='{html.escape(html_url)}'>View Workflow Run</a>{link_line}",
-            reply_markup=back_menu(),
-        )
-    else:
-        await status.edit_text(
-            f"❌ APK build finished with status: <code>{html.escape(str(conclusion))}</code>.\n"
-            f"<a href='{html.escape(html_url)}'>Inspect Build Logs</a>",
-            reply_markup=back_menu(),
-        )
+        await callback.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest as exc:
+        if "not modified" not in str(exc):
+            await callback.message.answer(text, reply_markup=markup)
 
 
 @router.callback_query(F.data == "main_menu")
-async def cb_main_menu(callback: CallbackQuery) -> None:
-    await callback.message.edit_text(WELCOME_TEXT, reply_markup=main_menu())
+async def cb_main_menu(callback: CallbackQuery, sessions: SessionStore) -> None:
+    sessions.get(callback.from_user.id).mode = None
+    await _edit(callback, WELCOME_TEXT, main_menu(is_admin(callback.from_user.id)))
     await callback.answer()
 
 
 @router.callback_query(F.data == "help")
 async def cb_help(callback: CallbackQuery) -> None:
-    await callback.message.edit_text(HELP_TEXT, reply_markup=back_menu())
+    await _edit(callback, HELP_TEXT, back_menu())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "settings")
+async def cb_settings(callback: CallbackQuery, sessions: SessionStore) -> None:
+    s = sessions.get(callback.from_user.id)
+    await _edit(callback, settings_text(s), settings_menu(s))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("set:"))
+async def cb_set(callback: CallbackQuery, sessions: SessionStore) -> None:
+    field = callback.data.split(":", 1)[1]
+    if field not in SET_PROMPTS:
+        await callback.answer()
+        return
+    mode, prompt = SET_PROMPTS[field]
+    sessions.get(callback.from_user.id).mode = mode
+    await callback.message.answer(prompt)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("orient:"))
+async def cb_orient(callback: CallbackQuery, sessions: SessionStore) -> None:
+    s = sessions.get(callback.from_user.id)
+    s.set_orientation(callback.data.split(":", 1)[1])
+    await _edit(callback, settings_text(s), settings_menu(s))
+    await callback.answer(f"Orientation: {s.orientation}")
+
+
+@router.callback_query(F.data.startswith("perm:"))
+async def cb_perm(callback: CallbackQuery, sessions: SessionStore) -> None:
+    s = sessions.get(callback.from_user.id)
+    perm = callback.data.split(":", 1)[1]
+    s.permissions ^= {perm} if perm in ("camera", "microphone", "location", "vibration", "notification") else set()
+    await _edit(callback, settings_text(s), settings_menu(s))
     await callback.answer()
 
 
 @router.callback_query(F.data == "build_apk")
-async def cb_build_apk(callback: CallbackQuery, user_sessions: dict) -> None:
-    session = user_sessions.setdefault(
-        callback.from_user.id, {"mode": None, "app_name": "MyProApp", "last_code": ""}
-    )
-    session["mode"] = "awaiting_app_name"
-    await callback.message.edit_text(
-        "📱 Enter the app name (e.g., <code>MyWebApp</code>), then upload a <code>.zip</code> file or paste HTML:",
-        reply_markup=back_menu(),
+async def cb_build_apk(callback: CallbackQuery, sessions: SessionStore) -> None:
+    s = sessions.get(callback.from_user.id)
+    s.mode = "awaiting_zip_or_html"
+    await _edit(
+        callback,
+        f"📱 Building <code>{html.escape(s.app_name)}</code> (<code>{html.escape(s.effective_package)}</code>).\n"
+        "Upload a <code>.zip</code> with <code>index.html</code> in its root, or paste HTML.\n"
+        "Change name, package, version, theme, orientation and permissions in ⚙️ App Settings first.",
+        back_menu(),
     )
     await callback.answer()
 
 
 @router.callback_query(F.data == "ai_code")
-async def cb_ai_code(callback: CallbackQuery, user_sessions: dict) -> None:
-    session = user_sessions.setdefault(
-        callback.from_user.id, {"mode": None, "app_name": "MyProApp", "last_code": ""}
-    )
-    session["mode"] = "awaiting_ai_prompt"
-    await callback.message.edit_text(
-        "🤖 Send a prompt describing the code you want to generate:",
-        reply_markup=back_menu(),
-    )
+async def cb_ai_code(callback: CallbackQuery, sessions: SessionStore) -> None:
+    sessions.get(callback.from_user.id).mode = "awaiting_ai_prompt"
+    await _edit(callback, "🤖 Describe the web page or code to generate — or paste an error to debug:", back_menu())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "refine")
+async def cb_refine(callback: CallbackQuery, sessions: SessionStore) -> None:
+    s = sessions.get(callback.from_user.id)
+    if not s.last_code:
+        await callback.answer("Nothing to refine yet.", show_alert=True)
+        return
+    s.mode = "awaiting_refine"
+    await callback.message.answer("✏️ What should I change? (e.g. “make the header sticky and add a dark theme”)")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "regen")
+async def cb_regen(callback: CallbackQuery, sessions: SessionStore) -> None:
+    s = sessions.get(callback.from_user.id)
+    if not s.last_prompt:
+        await callback.answer("Nothing to regenerate yet.", show_alert=True)
+        return
+    await callback.answer("Regenerating...")
+    await run_ai_generation(callback.message, s.last_prompt, s)
+
+
+@router.callback_query(F.data == "get_file")
+async def cb_get_file(callback: CallbackQuery, sessions: SessionStore) -> None:
+    s = sessions.get(callback.from_user.id)
+    if not s.last_code:
+        await callback.answer("No generated code in this session.", show_alert=True)
+        return
+    ext = guess_extension(s.last_code)
+    name = "index.html" if ext == "html" else f"generated.{ext}"
+    await callback.message.answer_document(BufferedInputFile(s.last_code.encode(), filename=name), caption="📄 Your file")
     await callback.answer()
 
 
 @router.callback_query(F.data == "build_last_code")
-async def cb_build_last_code(
-    callback: CallbackQuery, user_sessions: dict, healer: SelfHealer
-) -> None:
-    session = user_sessions.get(callback.from_user.id, {})
-    code = session.get("last_code", "")
-    app_name = session.get("app_name", "MyProApp")
-    if not code:
-        await callback.answer("No generated code found in session.", show_alert=True)
+async def cb_build_last_code(callback: CallbackQuery, sessions: SessionStore, healer: SelfHealer) -> None:
+    s = sessions.get(callback.from_user.id)
+    if not s.last_code:
+        await callback.answer("No generated code in this session.", show_alert=True)
         return
     await callback.answer("Starting APK build...")
-    await trigger_html_build(callback.message, app_name, code, healer)
+    await build_from_html(callback.message, s, s.last_code, healer)
 
 
 @router.callback_query(F.data == "self_heal")
-async def cb_self_heal(callback: CallbackQuery, healer: SelfHealer) -> None:
-    await callback.answer("Running self-heal diagnostic...")
-    await healer.report_and_heal(
-        RuntimeError("Manual self-heal diagnostic check triggered."),
-        context=f"user_id={callback.from_user.id}",
-    )
-    await callback.message.edit_text(
-        "🩺 Diagnostic report sent to admin and logged.",
-        reply_markup=back_menu(),
-    )
+async def cb_self_heal(callback: CallbackQuery) -> None:
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Admin only.", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer("Run /status for full diagnostics.", reply_markup=back_menu())
 
 
 @router.message(F.text)
-async def handle_text_modes(
-    message: Message, user_sessions: dict, healer: SelfHealer
-) -> None:
-    session = user_sessions.setdefault(
-        message.from_user.id, {"mode": None, "app_name": "MyProApp", "last_code": ""}
-    )
-    mode = session.get("mode")
+async def handle_text(message: Message, sessions: SessionStore, healer: SelfHealer) -> None:
+    s = sessions.get(message.from_user.id)
+    mode = s.mode
     text = (message.text or "").strip()
 
-    if mode == "awaiting_app_name":
-        clean_name = "".join(ch for ch in text if ch.isalnum()) or "MyProApp"
-        session["app_name"] = clean_name
-        session["mode"] = "awaiting_zip_or_html"
-        await send_with_animation(
-            message.bot,
-            message,
-            f"✅ App name set to <code>{html.escape(clean_name)}</code>.\n"
-            "Now upload a <code>.zip</code> project containing <code>index.html</code> or paste HTML code.",
-            reply_markup=back_menu(),
-        )
+    if text.startswith("/"):
+        await message.answer("Unknown command. Try /help.", reply_markup=back_menu())
+    elif mode in SETTERS:
+        err = getattr(s, SETTERS[mode])(text)
+        if err:
+            await message.answer(f"❌ {html.escape(err)}\nTry again, or /start to cancel.")
+        else:
+            s.mode = None
+            await message.answer("✅ Saved.\n\n" + settings_text(s), reply_markup=settings_menu(s))
     elif mode == "awaiting_zip_or_html":
-        if "<html" in text.lower() or "<!doctype html" in text.lower() or "<div" in text.lower():
-            session["mode"] = None
-            session["last_code"] = text
-            await trigger_html_build(message, session["app_name"], text, healer)
+        low = text.lower()
+        if "<html" in low or "<!doctype html" in low or "<div" in low or "<body" in low:
+            s.mode = None
+            s.last_code = text
+            await build_from_html(message, s, text, healer)
         else:
             await send_with_animation(
-                message.bot,
-                message,
-                "Please upload a <code>.zip</code> file with <code>index.html</code> or send valid HTML markup.",
-                reply_markup=back_menu(),
-            )
+                message.bot, message,
+                "Please upload a <code>.zip</code> with <code>index.html</code> or paste full HTML markup.",
+                reply_markup=back_menu())
     elif mode == "awaiting_ai_prompt":
-        session["mode"] = None
-        await run_ai_generation(message, text, user_sessions)
+        s.mode = None
+        await run_ai_generation(message, text, s)
+    elif mode == "awaiting_refine":
+        s.mode = None
+        await run_ai_generation(message, text, s, refine=True)
     else:
-        await send_with_animation(
-            message.bot,
-            message,
-            "Choose an action from the menu below:",
-            reply_markup=main_menu(),
-        )
+        await send_with_animation(message.bot, message, "Choose an action:",
+                                  reply_markup=main_menu(is_admin(message.from_user.id)))
